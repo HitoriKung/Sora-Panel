@@ -1,0 +1,12 @@
+target/
+data/
+dist/
+config.toml
+.claude/
+*.log
+*.db
+*.db-*
+*.pem
+*.key
+id_*
+.env
