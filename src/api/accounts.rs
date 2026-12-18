@@ -52,6 +52,7 @@ pub async fn create(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     auth::valid_username(&name)?;
     let pass = b["password"].as_str().unwrap_or("");
     auth::valid_password(pass)?;
+    auth::valid_person(&b.s("name"), &b.s("email"))?;
     let (role, boss) = if ctx.is_admin() {
         let role = b.s("role");
         if !["admin", "reseller", "user"].contains(&role.as_str()) {
@@ -111,6 +112,7 @@ pub async fn update(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b)
         return Err(bad("Unknown status"));
     }
     let (name, email) = (if b.has("name") { b.s("name") } else { u.s("name") }, if b.has("email") { b.s("email") } else { u.s("email") });
+    if b.has("name") || b.has("email") { auth::valid_person(&name, &email)? }
     let pass = b["password"].as_str().unwrap_or("");
     if !pass.is_empty() {
         auth::valid_password(pass)?;

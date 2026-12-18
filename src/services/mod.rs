@@ -11,6 +11,8 @@ pub mod dns;
 pub mod drive;
 pub mod fastcgi;
 pub mod ftp;
+pub mod guard;
+pub mod patient;
 pub mod imap;
 pub mod limits;
 pub mod mail;

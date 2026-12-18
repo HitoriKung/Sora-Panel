@@ -119,8 +119,20 @@ fn held(app: &S, id: i64) -> PathBuf { app.cfg.data_dir.join("quarantine").join(
 pub fn quarantine(app: &S, uid: i64, owner: &str, rel: &str, reason: &str) -> Result<(), crate::error::E> {
     use crate::error::bad;
     let home = app.cfg.home(owner);
-    let file = os::by(uid, || paths::existing(&home, rel))?;
-    let meta = std::fs::symlink_metadata(&file)?;
+    // Opened, read and removed with the rights of the account. As root, a folder swapped for a link at the
+    // right moment would have moved any file of the server.
+    let (file, mut src) = os::by(uid, || {
+        let p = paths::existing(&home, rel)?;
+        if !std::fs::symlink_metadata(&p)?.is_file() { return Err(bad("Only files can be put in quarantine")) }
+        let mut o = std::fs::File::options();
+        o.read(true);
+        // No link in the last step, and no waiting for a pipe that nobody writes to.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let f = o.open(&p)?;
+        Ok((p, f))
+    })?;
+    let meta = src.metadata()?;
     if !meta.is_file() { return Err(bad("Only files can be put in quarantine")) }
     let dir = app.cfg.data_dir.join("quarantine");
     std::fs::create_dir_all(&dir)?;
@@ -128,7 +140,7 @@ pub fn quarantine(app: &S, uid: i64, owner: &str, rel: &str, reason: &str) -> Re
     { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?; }
     let id = app.db.insert("INSERT INTO quarantine(user_id,path,size,reason,at) VALUES(?,?,?,?,?)", params![uid, paths::rel(&home, &file), meta.len() as i64, reason, chrono::Utc::now().timestamp()])?;
     let to = held(app, id);
-    let moved = std::fs::rename(&file, &to).or_else(|_| std::fs::copy(&file, &to).and_then(|_| std::fs::remove_file(&file)));
+    let moved = std::fs::File::create(&to).and_then(|mut out| std::io::copy(&mut std::io::Read::take(&mut src, meta.len()), &mut out)).and_then(|_| os::by(uid, || std::fs::remove_file(&file)));
     if let Err(e) = moved { let _ = std::fs::remove_file(&to); app.db.exec("DELETE FROM quarantine WHERE id=?", [id])?; return Err(e.into()) }
     app.db.exec("DELETE FROM scan_hits WHERE user_id=? AND path=?", params![uid, rel])?;
     Ok(())

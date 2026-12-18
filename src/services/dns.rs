@@ -15,10 +15,19 @@ pub async fn start(app: &S) -> anyhow::Result<Vec<JoinHandle<()>>> {
     let (a, b) = (app.clone(), app.clone());
     Ok(vec![
         tokio::spawn(async move {
-            let mut buf = [0u8; 1500];
+            let (mut buf, mut slip) = ([0u8; 1500], false);
             loop {
                 // Windows reports an unreachable earlier client here; that is not fatal
                 let Ok((n, peer)) = udp.recv_from(&mut buf).await else { continue };
+                // Too many questions from one network: the sender is probably forged. Every other one gets a
+                // short "ask over TCP", which a real resolver does and a victim never sees grow.
+                if a.is_denied(peer.ip()) { continue }
+                if !super::guard::dns(&a, peer.ip()) {
+                    slip = !slip;
+                    if slip { if let Some(r) = short(&buf[..n]) { let _ = udp.send_to(&r, peer).await; } }
+                    continue;
+                }
+                if matches!(parse(&buf[..n]), Some((_, ANY, _))) { if let Some(r) = short(&buf[..n]) { let _ = udp.send_to(&r, peer).await; } continue }
                 if let Some(r) = answer(&a, &buf[..n], 512) {
                     let _ = udp.send_to(&r, peer).await;
                 }
@@ -27,7 +36,8 @@ pub async fn start(app: &S) -> anyhow::Result<Vec<JoinHandle<()>>> {
         tokio::spawn(async move {
             let limit = Arc::new(tokio::sync::Semaphore::new(100));
             loop {
-                let Ok((mut s, _)) = tcp.accept().await else { continue };
+                let Ok((mut s, peer)) = tcp.accept().await else { tokio::time::sleep(Duration::from_millis(20)).await; continue };
+                if b.is_denied(peer.ip()) || !super::guard::knock(&b, peer.ip()) { continue }
                 let (app, Ok(p)) = (b.clone(), limit.clone().try_acquire_owned()) else { continue };
                 tokio::spawn(async move {
                     let _p = p;
@@ -47,6 +57,16 @@ pub async fn start(app: &S) -> anyhow::Result<Vec<JoinHandle<()>>> {
             }
         }),
     ])
+}
+
+/// The question sent back with the mark "truncated", never longer than what was asked.
+fn short(q: &[u8]) -> Option<Vec<u8>> {
+    let (_, _, end) = parse(q)?;
+    let mut r = q[..end].to_vec();
+    r[2] = 0x86 | (q[2] & 1);
+    r[3] = 0;
+    r[6..12].fill(0);
+    Some(r)
 }
 
 /// Question name and type; None when the packet is not a plain query.

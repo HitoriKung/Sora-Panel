@@ -21,4 +21,8 @@ elif [ -f Cargo.toml ] && command -v cargo >/dev/null; then
 else
   echo "The program file 'sorapanel' is missing next to this script."; exit 1
 fi
+# The firewall of Linux keeps blocked addresses away. The panel works without it, only slower under attack.
+if ! command -v nft >/dev/null && [ ! -x /usr/sbin/nft ]; then
+  { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables; } >/dev/null 2>&1 || echo "nftables could not be installed. Install it later with: apt install nftables"
+fi
 exec "$bin" service install "$@"

@@ -3,7 +3,7 @@ import { state, h, t, icon, get, post, put, act, btn, quiet, go, brandName, coun
 import { bell } from "./bell.js";
 
 const HOSTING = [["sites", "Websites", "globe", "site"], ["files", "Files", "folder", "edit"], ["databases", "Databases", "db", "db"], ["email", "Email", "mail", "mail"], ["dns", "DNS", "dns"], ["ftp", "FTP accounts", "ftp"], ["tasks", "Scheduled tasks", "clock"], ["apps", "Applications", "app", "app"], ["backups", "Backups", "box"], ["security", "Security check", "bug"]];
-const SERVER = [["services", "Services", "power"], ["software", "Software", "chip"], ["mail-server", "Mail server", "mail"], ["drive", "Google Drive", "cloud"], ["firewall", "Blocked addresses", "shield"], ["activity", "Activity log", "list"], ["update", "Panel update", "upward"], ["settings", "Settings", "gear"]];
+const SERVER = [["services", "Services", "power"], ["software", "Software", "chip"], ["mail-server", "Mail server", "mail"], ["drive", "Google Drive", "cloud"], ["firewall", "Protection", "shield"], ["activity", "Activity log", "list"], ["update", "Panel update", "upward"], ["settings", "Settings", "gear"]];
 /** Colours of the tools on the start page with icon cards. */
 const HUE = { notifications: 45, sites: 255, files: 75, databases: 160, email: 235, dns: 200, ftp: 130, tasks: 40, apps: 295, backups: 20, accounts: 275, plans: 340, branding: 355, services: 25, software: 220, "mail-server": 235, drive: 145, firewall: 10, activity: 265, settings: 280, tickets: 320, security: 345, usage: 170, announcements: 50, mcp: 305, api: 190, update: 150, guide: 60 };
 /** Menu groups of the signed in account: [title, icon, [[page, label, icon, page that belongs to it]]] */

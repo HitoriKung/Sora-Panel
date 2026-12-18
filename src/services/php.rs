@@ -32,7 +32,7 @@ pub struct Worker { child: Child, addr: line::Addr, pub uses: u32, last: Instant
 impl Drop for Worker {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.addr); }
 }
-pub struct Pool { idle: Mutex<Vec<Worker>>, sem: Arc<Semaphore>, exe: PathBuf, ini: PathBuf, size: usize, owner: i64, used: Mutex<Instant>, starting: tokio::sync::Mutex<()> }
+pub struct Pool { idle: Mutex<Vec<Worker>>, sem: Arc<Semaphore>, exe: PathBuf, ini: PathBuf, size: usize, owner: i64, used: Mutex<Instant>, starting: tokio::sync::Mutex<()>, waiting: std::sync::atomic::AtomicUsize }
 #[derive(Default)]
 pub struct Pools(Mutex<HashMap<i64, Arc<Pool>>>);
 
@@ -186,6 +186,15 @@ pub fn write_ini(app: &S, owner: i64, key: &str, version: &str, home: &Path, set
     Ok(f)
 }
 
+struct Line(Arc<Pool>);
+impl Line {
+    fn join(p: &Arc<Pool>) -> Option<Self> {
+        let l = Line(p.clone());
+        (p.waiting.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 200).then_some(l)
+    }
+}
+impl Drop for Line { fn drop(&mut self) { self.0.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed); } }
+
 impl Pools {
     pub async fn lease(&self, app: &S, site: &super::web::Site) -> anyhow::Result<Lease> {
         let pool = {
@@ -196,12 +205,14 @@ impl Pools {
                     let v = pick(app, &site.php_version).context("PHP version is not installed")?;
                     let ini = write_ini(app, site.owner, &site.key(), &v, &site.home, &site.php_settings, &app.cfg.logs().join(site.key()).join("php-error.log"))?;
                     let n = app.cfg.php_workers_per_site.max(1);
-                    let p = Arc::new(Pool { idle: Default::default(), sem: Arc::new(Semaphore::new(n)), exe: program(app, &v, true), ini, size: n, owner: site.owner, used: Mutex::new(Instant::now()), starting: Default::default() });
+                    let p = Arc::new(Pool { idle: Default::default(), sem: Arc::new(Semaphore::new(n)), exe: program(app, &v, true), ini, size: n, owner: site.owner, used: Mutex::new(Instant::now()), starting: Default::default(), waiting: Default::default() });
                     m.insert(site.id, p.clone());
                     p
                 }
             }
         };
+        // A queue that no visitor would wait through only makes a flood worse.
+        let Some(_in_line) = Line::join(&pool) else { bail!("too many requests are waiting for PHP") };
         let permit = tokio::time::timeout(Duration::from_secs(30), pool.sem.clone().acquire_owned()).await.context("all PHP workers are busy")??;
         *pool.used.lock().unwrap() = Instant::now();
         #[cfg(unix)]

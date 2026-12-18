@@ -1,6 +1,6 @@
 //! FTP server with per-account jails. Passive mode only, with TLS on request (explicit FTPS).
 use crate::{db::J, os, paths, secret, state::S};
-use super::wire::{self, Duplex, Wire};
+use super::{guard, wire::{self, Duplex, Wire}};
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, task::JoinHandle};
 
@@ -32,7 +32,7 @@ pub fn resolve(cwd: &str, arg: &str) -> String {
 }
 
 async fn login(app: &S, user: &str, pass: &str, ip: IpAddr) -> Option<Login> {
-    let key = format!("ftp:{ip}:{}", user.to_lowercase());
+    let key = format!("ftp:{}:{}", guard::net(ip), user.to_lowercase());
     if app.throttled(&key) {
         return None;
     }
@@ -47,6 +47,7 @@ async fn login(app: &S, user: &str, pass: &str, ip: IpAddr) -> Option<Login> {
         }
         _ => {
             app.failed(&key);
+            guard::wrong(app, &ip.to_string());
             None
         }
     }
@@ -55,6 +56,7 @@ async fn login(app: &S, user: &str, pass: &str, ip: IpAddr) -> Option<Login> {
 async fn session(app: S, mut w: Wire) -> anyhow::Result<()> {
     let (local, peer) = (w.local, w.peer);
     let mut private = false;
+    w.idle = Duration::from_secs(60);
     let (mut user, mut auth): (String, Option<Login>) = (String::new(), None);
     let (mut cwd, mut pasv, mut rest, mut from): (String, Option<TcpListener>, u64, Option<PathBuf>) = ("/".into(), None, 0, None);
     macro_rules! say { ($($a:tt)*) => { w.say(format!($($a)*)).await? } }
@@ -100,6 +102,7 @@ async fn session(app: S, mut w: Wire) -> anyhow::Result<()> {
                 auth = login(&app, &user, arg, peer).await;
                 cwd = "/".into();
                 if auth.is_some() {
+                    w.idle = IDLE;
                     say!("230 Signed in")
                 } else {
                     tokio::time::sleep(Duration::from_secs(1)).await;

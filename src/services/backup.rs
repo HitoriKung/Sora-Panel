@@ -178,7 +178,7 @@ pub fn content(file: &Path, dir: &str) -> Result<(Vec<Value>, Vec<Value>), E> {
     let (mut items, mut dbs) = (std::collections::BTreeMap::<String, (bool, u64, u64)>::new(), vec![]);
     for i in 0..z.len() {
         let e = z.by_index_raw(i).map_err(broken)?;
-        let name = e.name();
+        let name = e.name().map_err(broken)?;
         if let Some(d) = name.strip_prefix("databases/").and_then(|n| n.strip_suffix(".sql")) { dbs.push(serde_json::json!({"name": d, "size": e.size()})); }
         let Some(rest) = name.strip_prefix(&start).filter(|r| !r.is_empty()) else { continue };
         match rest.split_once('/') {
@@ -241,7 +241,7 @@ fn pick(f: std::fs::File, to: &Path, room: u64, place: impl Fn(&str) -> Option<S
     for i in 0..z.len() {
         let mut e = z.by_index(i).map_err(broken)?;
         if e.is_symlink() { continue }
-        let Some(name) = place(e.name().replace('\\', "/").trim_end_matches('/')) else { continue };
+        let Some(name) = place(e.name().map_err(broken)?.replace('\\', "/").trim_end_matches('/')) else { continue };
         let file = name == "files" || name.starts_with("files/");
         let p = crate::paths::target(to, &name)?;
         if e.is_dir() { std::fs::create_dir_all(&p)?; n += 1; continue }
@@ -271,7 +271,7 @@ pub fn inspect(file: &Path) -> Result<Value, E> {
     let mut all: Vec<(String, u64)> = vec![];
     for i in 0..z.len() {
         let e = z.by_index_raw(i).map_err(broken)?;
-        let name = e.name().replace('\\', "/");
+        let name = e.name().map_err(broken)?.replace('\\', "/");
         if !e.is_dir() && !e.is_symlink() && !junk(&name) { all.push((name, e.size())) }
     }
     if all.is_empty() { return Err(bad("This .zip file is empty")) }

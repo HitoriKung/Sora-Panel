@@ -11,6 +11,7 @@ pub async fn get(State(app): State<S>, ctx: Ctx) -> R {
 }
 pub async fn settings(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.admin()?;
+    ctx.in_person()?;
     let url = b.s("url").trim().to_string();
     if !url.is_empty() && !url.starts_with("https://") { return Err(bad("The address must start with https://")) }
     app.db.set_setting("update_url", &url)?;
@@ -27,6 +28,7 @@ fn busy(app: &S) -> Result<(), E> {
 }
 pub async fn install(State(app): State<S>, ctx: Ctx) -> R {
     ctx.admin()?;
+    ctx.in_person()?;
     busy(&app)?;
     app.job("update", "running", 5, "Starting");
     let a = app.clone();
@@ -36,6 +38,7 @@ pub async fn install(State(app): State<S>, ctx: Ctx) -> R {
 }
 pub async fn upload(State(app): State<S>, ctx: Ctx, mut m: Multipart) -> R {
     ctx.admin()?;
+    ctx.in_person()?;
     busy(&app)?;
     let f = m.next_field().await.ok().flatten().ok_or_else(|| bad("Choose the package"))?;
     let data = f.bytes().await.map_err(|_| bad("The package could not be received"))?;
@@ -47,6 +50,7 @@ pub async fn upload(State(app): State<S>, ctx: Ctx, mut m: Multipart) -> R {
 }
 pub async fn rollback(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.admin()?;
+    ctx.in_person()?;
     busy(&app)?;
     update::rollback(&app, &b.s("id")).map_err(|e| bad(format!("{e:#}")))?;
     ctx.log(&app, "update.rollback", b.s("id"));

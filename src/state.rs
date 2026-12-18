@@ -11,6 +11,7 @@ pub struct App {
     pub http: reqwest::Client,
     pub sites: RwLock<HashMap<String, Arc<services::web::Site>>>,
     pub denied: RwLock<Vec<(IpAddr, u8)>>,
+    pub guard: services::guard::Guard,
     pub certs: Arc<services::tls::Certs>,
     pub acme: RwLock<HashMap<String, String>>,
     pub php: services::php::Pools,
@@ -37,7 +38,7 @@ pub struct App {
     pub pma: Mutex<HashMap<String, services::pma::Ticket>>,
     pub webmail: Mutex<HashMap<String, services::roundcube::Ticket>>,
     pub metrics: RwLock<Metrics>,
-    pub log_tx: tokio::sync::mpsc::UnboundedSender<services::web::Hit>,
+    pub log_tx: tokio::sync::mpsc::Sender<services::web::Hit>,
     pub backup_turn: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub busy_users: Mutex<std::collections::HashSet<i64>>,
 }
@@ -71,13 +72,19 @@ impl App {
 
     /// Login throttling shared by the panel, FTP and POP3.
     pub fn throttled(&self, key: &str) -> bool {
-        let mut f = self.failures.lock().unwrap();
-        f.retain(|_, (_, t)| t.elapsed().as_secs() < 900);
-        f.get(key).map(|(n, _)| *n >= 8).unwrap_or(false)
+        self.failures_of(key) >= 8
+    }
+    /// Failures within the last 15 minutes.
+    pub fn failures_of(&self, key: &str) -> u32 {
+        self.failures.lock().unwrap().get(key).filter(|(_, t)| t.elapsed().as_secs() < 900).map(|(n, _)| *n).unwrap_or(0)
     }
     pub fn failed(&self, key: &str) {
         let mut f = self.failures.lock().unwrap();
+        if f.len() >= 10_000 { f.retain(|_, (_, t)| t.elapsed().as_secs() < 900) }
+        // Guesses from everywhere must not fill the memory.
+        if f.len() >= 200_000 { f.retain(|_, (n, _)| *n >= 8) }
         let e = f.entry(key.into()).or_insert((0, Instant::now()));
+        if e.1.elapsed().as_secs() >= 900 { e.0 = 0 }
         e.0 += 1;
         e.1 = Instant::now();
     }
@@ -114,12 +121,12 @@ impl App {
         }).await;
     }
     pub fn reload_denied(&self) {
-        let v = self.db.rows("SELECT cidr FROM ip_rules", []).unwrap_or_default().iter().filter_map(|r| parse_cidr(r["cidr"].as_str()?)).collect();
+        let v = self.db.rows("SELECT cidr FROM ip_rules WHERE kind<>'allow'", []).unwrap_or_default().iter().filter_map(|r| parse_cidr(r["cidr"].as_str()?)).collect();
         *self.denied.write().unwrap() = v;
     }
     pub fn is_denied(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
-        self.denied.read().unwrap().iter().any(|(n, l)| in_net(ip, *n, *l))
+        self.guard.blocked(ip) || self.denied.read().unwrap().iter().any(|(n, l)| in_net(ip, *n, *l))
     }
 }
 

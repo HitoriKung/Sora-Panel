@@ -184,6 +184,7 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ("brands", "look_user", "TEXT NOT NULL DEFAULT '{}'", ""),
     ("domains", "error_pages", "TEXT NOT NULL DEFAULT '{}'", ""),
     ("domains", "hotlink", "TEXT NOT NULL DEFAULT '{}'", ""),
+    ("ip_rules", "kind", "TEXT NOT NULL DEFAULT 'block'", ""),
     ("brands", "look_reseller", "TEXT NOT NULL DEFAULT '{}'", ""),
 ];
 
@@ -206,7 +207,7 @@ impl Db {
     pub fn rows(&self, sql: &str, p: impl Params) -> Res<Vec<Value>> {
         let c = self.lock();
         let mut st = c.prepare_cached(sql)?;
-        let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+        let names: Vec<String> = st.column_names().map(|s| s.to_string()).collect();
         let mut rows = st.query(p)?;
         let mut out = vec![];
         while let Some(r) = rows.next()? {

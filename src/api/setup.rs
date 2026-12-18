@@ -1,5 +1,5 @@
 //! The first visit: create the administrator and install what websites need.
-use crate::{auth::{self, Ctx}, db::J, error::*, secret, services::{components, mysql, php, web}, state::S};
+use crate::{auth::{self, Ctx}, db::J, error::*, secret, services::{components, guard, mysql, php, web}, state::S};
 use axum::{extract::{ConnectInfo, State}, http::{header, HeaderMap}, response::Response, Extension, Json};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -28,11 +28,12 @@ pub async fn run(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAddr
     if !needed(&app) { return Err(forbidden("This panel is already set up")) }
     let ip = peer.ip().to_canonical().to_string();
     if !local(&peer, &h) {
-        let key = format!("setup:{ip}");
+        let key = format!("setup:{}", guard::net_of(&ip));
         if app.throttled(&key) { return Err(forbidden("Too many failed attempts. Try again in 15 minutes.")) }
         let code = std::fs::read_to_string(code_file(&app)).unwrap_or_default();
         if code.trim().is_empty() || secret::sha256(code.trim()) != secret::sha256(b.s("code")) {
             app.failed(&key);
+            guard::wrong(&app, &ip);
             return Err(bad("The setup code is wrong. It is in the file setup-code.txt in the data folder on the server."));
         }
     }

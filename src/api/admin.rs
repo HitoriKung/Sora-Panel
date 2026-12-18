@@ -146,6 +146,7 @@ pub async fn save_settings(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>)
             app.db.set_setting("mysql_pass", &app.vault.seal(p))?;
         }
     }
+    app.guard.reload(&app);
     ctx.log(&app, "settings.update", "");
     if b.has("hostname") { super::brand::follow_hostname(&app, &old_name)? }
     ok()
@@ -171,19 +172,46 @@ pub async fn add_ip_rule(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -
     let c = b.s("cidr");
     let (net, len) = state::parse_cidr(&c).ok_or_else(|| bad("Enter an address such as 203.0.113.7 or a range such as 203.0.113.0/24"))?;
     let me: std::net::IpAddr = ctx.ip.parse().map_err(|_| bad("Your own address is unknown"))?;
-    if state::in_net(me, net, len) || state::in_net("127.0.0.1".parse().unwrap(), net, len) {
+    let allow = b["kind"] == "allow";
+    if allow && len < if net.is_ipv4() { 8 } else { 16 } { return Err(bad("This range is too large to be trusted")) }
+    if !allow && state::in_net(me, net, len) || !allow && state::in_net("127.0.0.1".parse().unwrap(), net, len) {
         return Err(bad("This would block your own connection"));
     }
-    app.db.exec("INSERT OR IGNORE INTO ip_rules(cidr,note) VALUES(?,?)", params![c, b.s("note")])?;
+    app.db.exec("INSERT INTO ip_rules(cidr,note,kind) VALUES(?1,?2,?3) ON CONFLICT(cidr) DO UPDATE SET note=?2,kind=?3", params![c, b.s("note"), if allow { "allow" } else { "block" }])?;
     app.reload_denied();
-    ctx.log(&app, "firewall.block", &c);
+    app.guard.reload(&app);
+    ctx.log(&app, if allow { "firewall.allow" } else { "firewall.block" }, &c);
     ok()
 }
 pub async fn delete_ip_rule(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
     ctx.admin()?;
     app.db.exec("DELETE FROM ip_rules WHERE id=?", [id])?;
     app.reload_denied();
+    app.guard.reload(&app);
     ctx.log(&app, "firewall.unblock", "");
+    ok()
+}
+/// The protection against floods, with the addresses it has blocked by itself.
+pub async fn guard(State(app): State<S>, ctx: Ctx) -> R {
+    ctx.admin()?;
+    Ok(Json(services::guard::status(&app)))
+}
+pub async fn set_guard(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
+    ctx.admin()?;
+    ctx.in_person()?;
+    if !(20..=5000).contains(&b.i("conns")) || !(10..=5000).contains(&b.i("rate")) { return Err(bad("Connections are between 20 and 5000, requests per second between 10 and 5000")) }
+    for (k, v) in [("guard", if b.b("on") { "on".to_string() } else { "off".into() }), ("guard_conns", b.i("conns").to_string()), ("guard_rate", b.i("rate").to_string())] { app.db.set_setting(k, &v)?; }
+    app.guard.reload(&app);
+    #[cfg(unix)]
+    services::guard::kernel::send(&app, services::guard::kernel::Order::Reload);
+    ctx.log(&app, "guard.settings", if b.b("on") { "on" } else { "off" });
+    ok()
+}
+pub async fn unblock(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
+    ctx.admin()?;
+    let ip = b.s("ip").parse::<std::net::IpAddr>().map_err(|_| bad("The address is not valid"))?;
+    services::guard::lift(&app, ip);
+    ctx.log(&app, "firewall.unblock", b.s("ip"));
     ok()
 }
 
@@ -238,6 +266,11 @@ pub async fn upkeep(app: S) {
         services::scan::tick(&app);
         if n % 10 == 3 { services::quota::check(&app); }
         if n % 10 == 5 { services::apps::trim_logs(&app); }
+        // Attacks write many lines. The newest 300000 stay.
+        if n % 100 == 7 {
+            let _ = app.db.exec("DELETE FROM audit WHERE id<(SELECT MAX(id) FROM audit)-300000", []);
+            let _ = app.db.exec("DELETE FROM logins WHERE at<? OR (ok=0 AND id<(SELECT MAX(id) FROM logins)-100000)", [chrono::Utc::now().timestamp() - 180 * 86400]);
+        }
         #[cfg(unix)]
         crate::os::trim();
         n = n.wrapping_add(1);

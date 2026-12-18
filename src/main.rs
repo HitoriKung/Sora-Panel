@@ -91,7 +91,7 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
         }
     }
 
-    let (log_tx, log_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (log_tx, log_rx) = tokio::sync::mpsc::channel(50_000);
     let app = Arc::new(state::App {
         vault: secret::Vault::open(&cfg.data_dir.join("secret.key"))?,
         http: reqwest::Client::builder().user_agent("SoraPanel").connect_timeout(std::time::Duration::from_secs(15)).build()?,
@@ -100,7 +100,7 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
         db,
         log_tx,
         sites: Default::default(),
-        denied: Default::default(),
+        denied: Default::default(), guard: Default::default(),
         acme: Default::default(),
         php: Default::default(),
         services: Default::default(),
@@ -137,6 +137,9 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
     }
     services::limits::refresh(&app); // groups that a killed panel left behind may carry old limits
     app.reload_denied();
+    app.guard.reload(&app);
+    #[cfg(unix)]
+    tokio::spawn(services::guard::kernel::run(app.clone()));
     services::brand::reload(&app);
     services::tls::reload(&app);
     services::web::reload(&app);
@@ -179,6 +182,8 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
         _ = stop => {}
     }
     tracing::info!("stopping");
+    #[cfg(unix)]
+    services::guard::kernel::remove(&app).await;
     services::mysql::stop(&app).await;
     Ok(())
 }

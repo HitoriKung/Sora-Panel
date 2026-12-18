@@ -32,7 +32,7 @@ pub use setup::code_file;
 
 use crate::state::S;
 use axum::{
-    extract::{DefaultBodyLimit, Path},
+    extract::{DefaultBodyLimit, Path, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -195,6 +195,8 @@ pub fn router(app: S) -> Router {
         .route("/settings/test-mysql", post(admin::test_mysql))
         .route("/audit", get(admin::audit))
         .route("/ip-rules", get(admin::ip_rules).post(admin::add_ip_rule))
+        .route("/guard", get(admin::guard).put(admin::set_guard))
+        .route("/guard/unblock", post(admin::unblock))
         .route("/ip-rules/{id}", delete(admin::delete_ip_rule))
         .fallback(|| async { crate::error::not_found("No such API endpoint") });
     Router::new()
@@ -209,20 +211,27 @@ pub fn router(app: S) -> Router {
         .route("/oauth/token", post(ai::token).layer(DefaultBodyLimit::max(32 << 10)))
         .route("/", get(|| async { asset("index.html") }))
         .route("/{file}", get(|Path(f): Path<String>| async move { asset(&f) }))
-        .layer(axum::middleware::map_response(headers))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), headers))
         .with_state(app)
 }
 
-async fn headers(mut r: Response) -> Response {
+async fn headers(State(app): State<S>, https: Option<axum::Extension<crate::auth::Https>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut r = next.run(req.map(crate::services::patient::body)).await;
     let h = r.headers_mut();
     for (k, v) in [
         ("content-security-policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),
         ("referrer-policy", "same-origin"),
+        ("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+        ("cross-origin-opener-policy", "same-origin-allow-popups"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("x-robots-tag", "noindex, nofollow"),
     ] {
         h.insert(k, HeaderValue::from_static(v));
     }
+    // Only when every page of the panel has HTTPS: browsers apply it to all ports of this name.
+    if https.is_some() && app.cfg.panel_tls { h.insert("strict-transport-security", HeaderValue::from_static("max-age=15552000")); }
     h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     r
 }

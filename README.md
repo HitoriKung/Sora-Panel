@@ -218,7 +218,7 @@ cargo build --release
 | Allow or block the API for an account | everyone | own customers | no |
 | Announcements, resource use and the look new accounts begin with | everyone | own customers | no |
 | Create resellers | yes | no | no |
-| Services, PHP versions, Google Drive, blocked addresses, activity log, settings | yes | no | no |
+| Services, PHP versions, Google Drive, protection, activity log, settings | yes | no | no |
 
 A plan limits disk, traffic, domains, databases, mailboxes, processor and memory. A reseller's plan is shared by all of that reseller's customers. Processor and memory limits cover PHP, applications and scheduled tasks, not MariaDB, which all accounts share.
 
@@ -231,6 +231,7 @@ A plan limits disk, traffic, domains, databases, mailboxes, processor and memory
 - **Check and repair:** finds out why a website does not work (DNS, HTTPS, files, permissions, PHP errors, application), says so in plain words and offers a button for the repair
 - **Maintenance mode:** visitors see a notice, while the owner opens the website with a private link
 - **Security check:** looks for foreign code in PHP files, by hand or every day, and lists programs that were added or changed
+- **Protection:** every visitor address has a share of connections and requests. Floods, slow connections and password guessing are stopped, and whoever keeps trying is blocked for a while in the firewall of Linux (nftables). See **Server > Protection**
 - **Announcements** at the top of the panel, with beginning and end, for everybody, customers or resellers
 - **Resource use:** accounts ranked by processor and memory over a day, a week or a month
 - **Overview:** load of the server, traffic, disk space and what needs attention, as graphs and tables, for administrators and customers
@@ -262,6 +263,21 @@ If a port is taken by another program, such as IIS on port 80, that service show
 ## Encrypted FTP and mail
 
 FTP uses "Explicit FTP over TLS", mail uses SSL/TLS on 993 (IMAP), 995 (POP3) and 465 (SMTP), or STARTTLS on 587. Each domain uses its own certificate, so get one from Let's Encrypt first; otherwise mail programs show a warning. Sign in without encryption is refused unless you allow it in **Settings**.
+
+## Protection against attacks
+
+The page **Server > Protection** shows who is blocked right now and why, and holds the limits.
+
+- One address may make 80 requests per second, with short peaks of 800, and hold 150 connections. Whoever keeps going over this is blocked for 10 minutes, longer when it happens again, up to a day.
+- 30 wrong passwords within 15 minutes, at the panel, FTP, mail or a protected folder, block an address for an hour. A single account is also guarded against guesses from many addresses.
+- Connections that send nothing, or an upload byte by byte, are ended. The name server limits its answers, so it cannot be used to attack others.
+- Addresses of Cloudflare are shared by many visitors. They get higher limits and are never blocked.
+- Trust the address of your own office, or turn the protection off, on the same page. Should you ever lock yourself out, `systemctl restart sorapanel` removes all automatic blocks.
+- On Linux the ports of applications (20001 to 29999) are closed to the outside, because visitors use the domain. Programs of customers cannot send mail directly over port 25, only through the mail server of the panel.
+
+This stops attacks that try to exhaust the server. An attack that fills the whole network line has to be stopped by your hosting company or by a service in front of the server.
+
+The panel does not touch SSH. Sign in with a key and turn passwords off there.
 
 ## Google Drive
 
@@ -314,6 +330,8 @@ node tests/phpmyadmin.mjs http://127.0.0.1:8880 YOUR_ADMIN_PASSWORD
 `tests/apps.mjs` also needs root, a Linux server and the internet. It creates every kind of application, visits it through its domain and checks limits, rights, reinstalling and deleting.
 
 `tests/care.mjs` covers GitHub (with a stand-in), the console, maintenance mode, check and repair, partial restore, the security check, announcements, resource use and default looks.
+
+`tests/security.mjs` attacks a test panel: every API address without signing in, with the wrong role and with the things of another account, then tricks with paths, links and mail, password guessing, floods and slow connections. It needs root.
 
 `tests/linux.mjs` runs as root on a Linux server and checks the separation of accounts, links that lead out of a home, limits and PHP mail().
 

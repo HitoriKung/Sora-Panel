@@ -1,6 +1,6 @@
 //! Mail: SMTP for incoming messages and for mail programs, POP3, and delivery for webmail.
 //! Strangers can only send to local addresses, so this server can never be an open relay.
-use super::wire::{self, Wire};
+use super::{guard, wire::{self, Wire}};
 use crate::{db::J, secret, state::S};
 use anyhow::{bail, Context};
 use serde_json::Value;
@@ -8,6 +8,9 @@ use std::{net::IpAddr, path::PathBuf, time::Duration};
 use tokio::task::JoinHandle;
 
 pub const MAX: usize = 25 << 20;
+/// Time for one whole message to arrive, and how many large ones may do so together.
+const DATA_TIME: Duration = Duration::from_secs(600);
+static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(10);
 /// Recipients outside this server that one mailbox may reach per hour.
 pub const HOURLY: usize = 200;
 
@@ -183,6 +186,7 @@ async fn smtp(app: S, mut w: Wire, submission: bool) -> anyhow::Result<()> {
     let mut me: Option<Value> = None;
     let mut errors = 0;
     macro_rules! say { ($($a:tt)*) => { w.say(format!($($a)*)).await? } }
+    w.idle = Duration::from_secs(120);
     say!("220 {host} ESMTP");
     loop {
         let l = w.text(16384).await?.trim_end().to_string();
@@ -263,12 +267,18 @@ async fn smtp(app: S, mut w: Wire, submission: bool) -> anyhow::Result<()> {
                 say!("354 End with a single dot");
                 let by = if me.is_some() { "a signed-in user".to_string() } else { format!("{helo} ([{}])", w.peer) };
                 let mut raw = format!("Received: from {by} by {host}; {}\r\n", chrono::Utc::now().to_rfc2822()).into_bytes();
-                let mut big = false;
+                let (mut big, mut room, mut whole) = (false, None, true);
+                let end = std::time::Instant::now() + DATA_TIME;
                 loop {
-                    let l = w.line(1 << 20).await?;
-                    if l == b".\r\n" || l == b".\n" {
-                        break;
-                    }
+                    let mut l = w.line(1 << 20).await?;
+                    if std::time::Instant::now() > end { bail!("too slow") }
+                    // Only a dot between two proper line ends is the end. Taking a bare LF for one would let
+                    // a stranger hide a second, forged message in the first (SMTP smuggling).
+                    if whole && l == b".\r\n" { break }
+                    whole = l.ends_with(b"\r\n");
+                    if !whole && l.ends_with(b"\n") { l.pop(); l.extend_from_slice(b"\r\n"); }
+                    // Large messages wait in memory, so only some may arrive at the same time.
+                    if room.is_none() && raw.len() > 1 << 20 { room = Some(tokio::time::timeout(Duration::from_secs(120), LARGE.acquire()).await??) }
                     if raw.len() + l.len() > MAX {
                         big = true;
                     } else {
@@ -323,7 +333,7 @@ async fn smtp(app: S, mut w: Wire, submission: bool) -> anyhow::Result<()> {
 
 /// Check a mailbox password. Every mail protocol counts failures separately.
 pub async fn sign_in(app: &S, via: &str, user: &str, pass: &str, ip: IpAddr) -> Option<Value> {
-    let key = format!("{via}:{ip}:{}", user.to_lowercase());
+    let key = format!("{via}:{}:{}", guard::net(ip), user.to_lowercase());
     if app.throttled(&key) {
         return None;
     }
@@ -341,12 +351,14 @@ pub async fn sign_in(app: &S, via: &str, user: &str, pass: &str, ip: IpAddr) -> 
         }
         None => {
             app.failed(&key);
+            guard::wrong(app, &ip.to_string());
             None
         }
     }
 }
 
 async fn pop3(app: S, mut w: Wire) -> anyhow::Result<()> {
+    w.idle = Duration::from_secs(60);
     let (mut user, mut bx): (String, Option<Value>) = (String::new(), None);
     let mut msgs: Vec<(Value, bool)> = vec![];
     macro_rules! say { ($($a:tt)*) => { w.say(format!($($a)*)).await? } }
@@ -370,6 +382,7 @@ async fn pop3(app: S, mut w: Wire) -> anyhow::Result<()> {
                     Some(m) => {
                         msgs = app.db.rows("SELECT * FROM mail_messages WHERE mailbox_id=? AND folder='inbox' ORDER BY id", [m.i("id")])?.into_iter().map(|m| (m, false)).collect();
                         bx = Some(m);
+                        w.idle = Duration::from_secs(600);
                         say!("+OK {} messages", msgs.len())
                     }
                     None => {

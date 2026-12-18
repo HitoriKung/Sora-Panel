@@ -113,16 +113,17 @@ where
                     Ok(x) => x,
                     Err(_) => { tokio::time::sleep(Duration::from_millis(50)).await; continue }
                 };
-                if app.is_denied(peer.ip()) { continue }
+                if app.is_denied(peer.ip()) || !super::guard::knock(&app, peer.ip()) { continue }
                 let ip = peer.ip().to_canonical();
+                let who = super::guard::net(ip);
                 let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
                 {
                     let mut m = seats.lock().unwrap();
-                    let n = m.entry(ip).or_insert(0);
+                    let n = m.entry(who).or_insert(0);
                     if *n >= PER_IP { continue }
                     *n += 1;
                 }
-                let seat = Seat(seats.clone(), ip);
+                let seat = Seat(seats.clone(), who);
                 let _ = s.set_nodelay(true);
                 let local = s.local_addr().map(|a| a.ip().to_canonical()).unwrap_or(ip);
                 let mut w = Wire { io: Some(BufReader::new(Box::new(s))), acceptor: acceptor.clone(), tls: false, peer: ip, local, idle: IDLE };

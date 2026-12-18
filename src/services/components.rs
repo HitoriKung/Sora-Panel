@@ -89,7 +89,7 @@ pub fn unzip(file: std::fs::File, dest: &Path, strip: bool, max: u64) -> anyhow:
         if e.is_symlink() {
             continue;
         }
-        let name = e.name().replace('\\', "/");
+        let name = e.name()?.replace('\\', "/");
         let rel = if strip { name.split_once('/').map(|(_, r)| r.to_string()).unwrap_or_default() } else { name };
         if rel.trim_matches('/').is_empty() {
             continue;

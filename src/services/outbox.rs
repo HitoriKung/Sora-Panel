@@ -2,7 +2,7 @@
 //! TLS when the other side offers it, retries for up to three days and a bounce at the end.
 use crate::{db::J, secret, state::S};
 use anyhow::Context;
-use hickory_resolver::{name_server::TokioConnectionProvider, Resolver, TokioResolver};
+use hickory_resolver::{config::{ResolverConfig, GOOGLE}, net::runtime::TokioRuntimeProvider, proto::rr::RData, Resolver, TokioResolver};
 use serde_json::{json, Value};
 use std::{net::IpAddr, sync::{LazyLock, OnceLock}, time::Duration};
 use tokio::sync::Notify;
@@ -14,7 +14,7 @@ const WAIT: &[i64] = &[2, 5, 15, 30, 60, 120, 240, 360, 480, 720, 720, 720, 720]
 const GIVE_UP: i64 = 3 * 86400;
 
 pub fn resolver() -> &'static TokioResolver {
-    DNS.get_or_init(|| Resolver::builder(TokioConnectionProvider::default()).map(|b| b.build()).unwrap_or_else(|_| Resolver::builder_with_config(Default::default(), TokioConnectionProvider::default()).build()))
+    DNS.get_or_init(|| Resolver::builder_tokio().and_then(|b| b.build()).unwrap_or_else(|_| Resolver::builder_with_config(ResolverConfig::udp_and_tcp(&GOOGLE), TokioRuntimeProvider::default()).build().expect("a resolver without TLS")))
 }
 
 fn dir(app: &S) -> std::path::PathBuf { app.cfg.data_dir.join("mail").join("queue") }
@@ -47,7 +47,7 @@ pub async fn exchangers(domain: &str) -> anyhow::Result<Vec<String>> {
     let r = resolver();
     match r.mx_lookup(format!("{domain}.")).await {
         Ok(mx) => {
-            let mut v: Vec<(u16, String)> = mx.iter().map(|m| (m.preference(), m.exchange().to_utf8().trim_end_matches('.').to_string())).collect();
+            let mut v: Vec<(u16, String)> = mx.answers().iter().filter_map(|r| if let RData::MX(m) = &r.data { Some((m.preference, m.exchange.to_utf8().trim_end_matches('.').to_string())) } else { None }).collect();
             if v.len() == 1 && v[0].1.is_empty() { anyhow::bail!("{domain} does not accept mail") }
             v.sort();
             Ok(v.into_iter().map(|x| x.1).filter(|h| !h.is_empty()).collect())
@@ -87,7 +87,7 @@ async fn attempt(app: &S, from: &str, to: &str, raw: &[u8]) -> Result<(), Fail> 
 /// mail from an address without reverse DNS, and servers rarely have it set for IPv6.
 async fn connect_to(host: &str) -> String {
     match resolver().ipv4_lookup(format!("{host}.")).await {
-        Ok(r) => r.iter().next().map(|a| a.0.to_string()).unwrap_or_else(|| host.to_string()),
+        Ok(r) => r.answers().iter().find_map(|r| if let RData::A(a) = &r.data { Some(a.0.to_string()) } else { None }).unwrap_or_else(|| host.to_string()),
         Err(_) => host.to_string(),
     }
 }
@@ -175,7 +175,7 @@ pub async fn port25_open() -> bool {
 /// The names the public IP address resolves back to.
 pub async fn reverse(ip: &str) -> Vec<String> {
     let Ok(ip) = ip.parse::<IpAddr>() else { return vec![] };
-    resolver().reverse_lookup(ip).await.map(|r| r.iter().map(|n| n.to_utf8().trim_end_matches('.').to_lowercase()).collect()).unwrap_or_default()
+    resolver().reverse_lookup(ip).await.map(|r| r.answers().iter().filter_map(|r| if let RData::PTR(n) = &r.data { Some(n.0.to_utf8().trim_end_matches('.').to_lowercase()) } else { None }).collect()).unwrap_or_default()
 }
 /// Addresses a name points to, as seen from the internet.
 pub async fn addresses(name: &str) -> Vec<String> {
@@ -183,5 +183,5 @@ pub async fn addresses(name: &str) -> Vec<String> {
 }
 /// TXT records of a name, joined per record.
 pub async fn texts(name: &str) -> Vec<String> {
-    resolver().txt_lookup(format!("{name}.")).await.map(|r| r.iter().map(|t| t.iter().map(|b| String::from_utf8_lossy(b).to_string()).collect::<String>()).collect()).unwrap_or_default()
+    resolver().txt_lookup(format!("{name}.")).await.map(|r| r.answers().iter().filter_map(|r| if let RData::TXT(t) = &r.data { Some(t.txt_data.iter().map(|b| String::from_utf8_lossy(b).to_string()).collect::<String>()) } else { None }).collect()).unwrap_or_default()
 }

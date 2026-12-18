@@ -48,7 +48,7 @@ mod sys {
 }
 
 #[cfg(unix)]
-pub use sys::{apt, child, chown, folders, has, publish, root, service_user, start_up, trim};
+pub use sys::{apt, child, chown, folders, has, outside, publish, root, service_user, start_up, trim};
 #[cfg(unix)]
 mod sys {
     use super::*;
@@ -163,7 +163,7 @@ mod sys {
     fn systemd() -> bool { std::env::var_os("INVOCATION_ID").is_some() }
     /// A command that changes the system itself. The service cannot write there, so systemd runs it
     /// beside the panel, where it also survives a restart of the panel in the middle.
-    fn outside(program: &str, args: &[&str]) -> tokio::process::Command {
+    pub fn outside(program: &str, args: &[&str]) -> tokio::process::Command {
         let envs = ["DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1", "LC_ALL=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"];
         let mut c;
         if systemd() {

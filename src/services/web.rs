@@ -1,5 +1,5 @@
 //! The public web server: virtual hosts, static files, PHP, redirects and proxying to apps.
-use super::{fastcgi, tls};
+use super::{fastcgi, guard, patient::{self, Patient}, tls};
 use crate::{auth, db::J, os, paths, secret, state::S};
 use axum::{
     body::Body,
@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     task::{Context, Poll},
@@ -84,9 +84,8 @@ where
     F: Fn(Request<Incoming>, SocketAddr, bool) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = Response<Body>> + Send + 'static,
 {
-    let limit = Arc::new(tokio::sync::Semaphore::new(4096));
+    let limit = Arc::new(tokio::sync::Semaphore::new(6000));
     loop {
-        let Ok(permit) = limit.clone().acquire_owned().await else { return };
         let (sock, peer) = match l.accept().await {
             Ok(x) => x,
             Err(_) => {
@@ -94,30 +93,40 @@ where
                 continue;
             }
         };
-        if app.is_denied(peer.ip()) {
-            continue;
-        }
+        if app.is_denied(peer.ip()) { continue }
+        // Without a free place the connection ends at once. Waiting here would lock everybody out.
+        let Ok(seat) = guard::enter(&app, peer.ip()) else { continue };
+        let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
         let _ = sock.set_nodelay(true);
-        let (f, tls) = (f.clone(), tls.clone());
+        let (f, tls, app) = (f.clone(), tls.clone(), app.clone());
         tokio::spawn(async move {
-            let _permit = permit;
+            let _keep = (permit, seat);
             let secure = tls.is_some();
+            let asked = Arc::new(AtomicBool::new(false));
+            let first = asked.clone();
             let svc = hyper::service::service_fn(move |r| {
-                let f = f.clone();
-                async move { Ok::<_, std::convert::Infallible>(f(r, peer, secure).await) }
+                first.store(true, Ordering::Relaxed);
+                let go = (!app.is_denied(peer.ip()) && guard::request(&app, peer.ip())).then(|| f(r, peer, secure));
+                async move { Ok::<_, std::convert::Infallible>(match go { Some(g) => g.await, None => too_many() }) }
             });
             let mut b = Builder::new(TokioExecutor::new());
-            b.http1().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(30));
-            b.http2().timer(TokioTimer::new()).max_concurrent_streams(100);
+            b.http1().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(20)).max_buf_size(128 * 1024);
+            b.http2().timer(TokioTimer::new()).max_concurrent_streams(100).max_header_list_size(64 * 1024).keep_alive_interval(Duration::from_secs(30)).keep_alive_timeout(Duration::from_secs(20));
             if let Some(a) = tls {
                 if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), a.accept(sock)).await {
-                    let _ = b.serve_connection_with_upgrades(TokioIo::new(s), svc).await;
+                    let _ = b.serve_connection_with_upgrades(TokioIo::new(Patient::new(s, asked)), svc).await;
                 }
             } else {
-                let _ = b.serve_connection_with_upgrades(TokioIo::new(sock), svc).await;
+                let _ = b.serve_connection_with_upgrades(TokioIo::new(Patient::new(sock, asked)), svc).await;
             }
         });
     }
+}
+
+/// The answer to somebody who asks far too often.
+fn too_many() -> Response<Body> {
+    Response::builder().status(429).header(header::RETRY_AFTER, "10").header(header::CACHE_CONTROL, "no-store").header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body("Too many requests. Please wait a moment.".into()).unwrap()
 }
 
 /// Rebuild the host table after any change to domains, accounts or apps.
@@ -269,13 +278,13 @@ async fn serve(app: S, req: Request<Incoming>, peer: SocketAddr, secure: bool) -
     let Some(site) = site else {
         return page(404, "No website here yet", "This server is running, but no website is set up for this address.");
     };
-    let hdr = |n: header::HeaderName| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("-").replace(['"', '\r', '\n'], "");
+    let hdr = |n: header::HeaderName| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("-").replace(['"', '\r', '\n'], "").chars().take(500).collect::<String>();
     let start = format!(
         "{} - - [{}] \"{} {} {:?}\"",
         peer.ip().to_canonical(),
         chrono::Local::now().format("%d/%b/%Y:%H:%M:%S %z"),
         req.method(),
-        req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/"),
+        req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/").chars().take(2000).collect::<String>(),
         req.version()
     );
     let end = format!("\"{}\" \"{}\"", hdr(header::REFERER), hdr(header::USER_AGENT));
@@ -296,7 +305,7 @@ async fn panel(app: &S, req: Request<Incoming>, peer: SocketAddr, secure: bool, 
     to_router(router, req, peer, secure).await
 }
 pub async fn to_router(router: axum::Router, req: Request<Incoming>, peer: SocketAddr, secure: bool) -> Response<Body> {
-    let mut req = req.map(Body::new);
+    let mut req = req.map(|b| patient::body(Body::new(b)));
     req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
     if secure { req.extensions_mut().insert(auth::Https); }
     router.oneshot(req).await.unwrap_or_else(|e| match e {})
@@ -350,7 +359,7 @@ async fn handle(app: &S, site: Arc<Site>, req: Request<Incoming>, ip: IpAddr, se
         .collect();
     let mut user = String::new();
     if !rules.is_empty() {
-        match basic_auth(app, req.headers(), &rules).await {
+        match basic_auth(app, req.headers(), &rules, ip, site.id).await {
             Some(u) => user = u,
             None => {
                 let mut r = page(401, "Password required", "This folder is protected.");
@@ -387,16 +396,19 @@ pub fn host_only(host: &str) -> String {
     host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host).trim_end_matches('.').to_lowercase()
 }
 
-async fn basic_auth(app: &S, h: &HeaderMap, rules: &[(String, String, String)]) -> Option<String> {
+async fn basic_auth(app: &S, h: &HeaderMap, rules: &[(String, String, String)], ip: IpAddr, site: i64) -> Option<String> {
     let v = h.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Basic ")?;
     let raw = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(v.trim()).ok()?).ok()?;
     let (u, p) = raw.split_once(':')?;
+    let guess = format!("folder:{site}:{}", guard::net(ip));
     for (_, _, hash) in rules.iter().filter(|r| r.1 == u) {
         let key = secret::sha256(format!("{hash}:{p}"));
         if app.basic_ok.lock().unwrap().get(&key).map(|t| t.elapsed().as_secs() < 300).unwrap_or(false) {
             return Some(u.into());
         }
+        if app.throttled(&guess) { return None }
         if secret::verify_async(p.into(), hash.clone()).await {
+            app.cleared(&guess);
             let mut m = app.basic_ok.lock().unwrap();
             if m.len() > 5000 {
                 m.clear()
@@ -405,6 +417,8 @@ async fn basic_auth(app: &S, h: &HeaderMap, rules: &[(String, String, String)]) 
             return Some(u.into());
         }
     }
+    app.failed(&guess);
+    guard::wrong(app, &ip.to_canonical().to_string());
     None
 }
 
@@ -565,7 +579,7 @@ fn site_cookies(h: &HeaderMap) -> String {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .map(|c| c.trim())
-        .filter(|c| !c.starts_with(auth::COOKIE))
+        .filter(|c| !c.starts_with(auth::COOKIE) && !c.starts_with(auth::SAFE_COOKIE))
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -579,16 +593,22 @@ fn with_port(host: &str, port: u16, secure: bool) -> String {
 }
 
 pub async fn php(app: &S, site: &Site, req: Request<Incoming>, peer: Peer<'_>, file: &Path, info: &str, at: Place<'_>) -> Response<Body> {
+    let Ok(turn) = guard::busy(app, peer.ip).await else { return too_many() };
     let (parts, body) = req.into_parts();
-    let mut body = Body::new(body);
+    let mut body = patient::body(Body::new(body));
     let mut len = parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-    if len.is_none() && !matches!(parts.method, Method::GET | Method::HEAD) {
-        // CGI needs a length, so unsized uploads are buffered
-        match axum::body::to_bytes(body, 64 << 20).await {
+    // CGI needs a length, so uploads without one are collected first. Small ones are too, because PHP has
+    // only a few places and none of them should wait for a slow visitor.
+    let unsized_ = len.is_none() && !matches!(parts.method, Method::GET | Method::HEAD);
+    if unsized_ || len.is_some_and(|n| n > 0 && n <= 256 << 10) {
+        static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+        let Ok(_one) = (if unsized_ { LARGE.acquire().await.map(Some) } else { Ok(None) }) else { return too_many() };
+        match axum::body::to_bytes(body, 32 << 20).await {
             Ok(b) => {
                 len = Some(b.len() as u64);
                 body = b.into()
             }
+            Err(_) if !unsized_ => return page(408, "The request took too long", "Please try again."),
             Err(_) => return page(413, "Upload too large", "Send the request with a Content-Length."),
         }
     }
@@ -659,7 +679,7 @@ pub async fn php(app: &S, site: &Site, req: Request<Incoming>, peer: Peer<'_>, f
                     b = b.header(k, v)
                 }
             }
-            let s = futures_util::stream::unfold(rx, |mut rx| async { rx.recv().await.map(|x| (x, rx)) });
+            let s = futures_util::stream::unfold((rx, turn), |(mut rx, turn)| async { rx.recv().await.map(|x| (x, (rx, turn))) });
             b.body(Body::from_stream(s)).unwrap_or_else(|_| page(502, "PHP error", "The script sent an invalid answer."))
         }
         Err(e) => {
@@ -709,7 +729,7 @@ async fn proxy(app: &S, mut req: Request<Incoming>, port: u16, ip: IpAddr, secur
             parts.headers.insert(k, v);
         }
     }
-    let mut res = match client.request(Request::from_parts(parts, Body::new(body))).await {
+    let mut res = match client.request(Request::from_parts(parts, patient::body(Body::new(body)))).await {
         Ok(r) => r,
         Err(_) => return page(502, "Application not responding", "The application behind this website is stopped or still starting."),
     };
@@ -735,7 +755,7 @@ async fn proxy(app: &S, mut req: Request<Incoming>, port: u16, ip: IpAddr, secur
 struct Counted {
     inner: Body,
     n: u64,
-    done: Option<(tokio::sync::mpsc::UnboundedSender<Hit>, i64, String, String)>,
+    done: Option<(tokio::sync::mpsc::Sender<Hit>, i64, String, String)>,
 }
 impl hyper::body::Body for Counted {
     type Data = Bytes;
@@ -759,7 +779,7 @@ impl hyper::body::Body for Counted {
 impl Drop for Counted {
     fn drop(&mut self) {
         if let Some((tx, site, a, b)) = self.done.take() {
-            let _ = tx.send(Hit { site, line: format!("{a} {} {b}", self.n), bytes: self.n });
+            let _ = tx.try_send(Hit { site, line: format!("{a} {} {b}", self.n), bytes: self.n });
         }
     }
 }
@@ -783,7 +803,7 @@ pub fn append(file: &Path, data: &[u8]) {
 }
 
 /// Single writer for access logs and traffic counters.
-pub async fn log_writer(app: S, mut rx: tokio::sync::mpsc::UnboundedReceiver<Hit>) {
+pub async fn log_writer(app: S, mut rx: tokio::sync::mpsc::Receiver<Hit>) {
     let mut t = tokio::time::interval(Duration::from_secs(2));
     let mut lines: HashMap<i64, (String, i64, i64)> = HashMap::new();
     loop {

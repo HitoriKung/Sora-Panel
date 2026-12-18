@@ -21,6 +21,11 @@ pub fn verify_password(p: &str, hash: &str) -> bool {
     PasswordHash::new(hash).map(|h| Argon2::default().verify_password(p.as_bytes(), &h).is_ok()).unwrap_or(false)
 }
 pub async fn verify_async(p: String, hash: String) -> bool {
+    // Each check takes 19 MB and real work on purpose. A few at a time, or guessing would be a flood too.
+    static TURN: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let turn = TURN.get_or_init(|| tokio::sync::Semaphore::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 8) / 2 + 1));
+    if p.len() > 1000 { return false }
+    let Ok(_turn) = turn.acquire().await else { return false };
     tokio::task::spawn_blocking(move || verify_password(&p, &hash)).await.unwrap_or(false)
 }
 /// A real hash to compare with when the account does not exist, so both answers take as long.

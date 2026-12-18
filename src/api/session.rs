@@ -1,4 +1,4 @@
-use crate::{auth::{self, Ctx}, db::J, error::*, secret, state::S};
+use crate::{auth::{self, Ctx}, db::J, error::*, secret, services::guard, state::S};
 use axum::{extract::{ConnectInfo, Path, State}, http::{header, HeaderMap}, response::{IntoResponse, Response}, Extension, Json};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 
 fn set_cookie(app: &S, https: bool, v: &str, age: i64) -> [(header::HeaderName, String); 1] {
     let secure = if https || app.cfg.panel_tls { "; Secure" } else { "" };
-    [(header::SET_COOKIE, format!("{}={v}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}", auth::COOKIE))]
+    [(header::SET_COOKIE, format!("{}={v}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}", if secure.is_empty() { auth::COOKIE } else { auth::SAFE_COOKIE }))]
 }
 
 fn open_session(app: &S, uid: i64, real: Option<i64>, ip: &str, agent: &str) -> Result<String, E> {
@@ -24,8 +24,11 @@ pub async fn login(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAd
     let ip = peer.ip().to_canonical().to_string();
     let name = b.s("username").to_lowercase();
     let pass = b["password"].as_str().unwrap_or("").to_string();
-    let (k1, k2) = (format!("panel:{ip}:{name}"), format!("panel:{ip}"));
-    if app.throttled(&k1) || app.throttled(&k2) {
+    let net = guard::net_of(&ip);
+    let (k1, k2, all) = (format!("panel:{net}:{name}"), format!("panel:{net}"), format!("panel-name:{name}"));
+    // Guesses for one account from many addresses. Its owner still gets in from where they signed in before.
+    let many = app.failures_of(&all) >= 40 && !used_before(&app, &name, &ip);
+    if many || app.throttled(&k1) || app.throttled(&k2) {
         return Err(E::Http(axum::http::StatusCode::TOO_MANY_REQUESTS, "Too many failed attempts. Try again in 15 minutes.".into()));
     }
     let u = app.db.row("SELECT * FROM users WHERE username=?", [&name])?;
@@ -34,6 +37,8 @@ pub async fn login(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAd
     let fail = |m: &str| {
         app.failed(&k1);
         app.failed(&k2);
+        app.failed(&all);
+        guard::wrong(&app, &ip);
         app.audit(&name.chars().take(40).collect::<String>(), "login.failed", "", &ip);
         E::Http(axum::http::StatusCode::UNAUTHORIZED, m.into())
     };
@@ -61,6 +66,10 @@ pub async fn login(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAd
     new_device(&app, &u, &ip, &agent);
     note(uid, true, "");
     signed_in(&app, uid, &ip, &agent, https.is_some())
+}
+/// Has this account signed in from this network within half a year?
+fn used_before(app: &S, name: &str, ip: &str) -> bool {
+    app.db.rows("SELECT DISTINCT l.ip FROM logins l JOIN users u ON u.id=l.user_id WHERE u.username=? AND l.ok=1", [name]).unwrap_or_default().iter().any(|r| guard::net_of(&r.s("ip")) == guard::net_of(ip))
 }
 /// Start a browser session.
 pub fn signed_in(app: &S, uid: i64, ip: &str, agent: &str, https: bool) -> Result<Response, E> {
@@ -95,6 +104,7 @@ pub async fn me(State(app): State<S>, ctx: Ctx) -> R {
 
 pub async fn profile(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.in_person()?;
+    auth::valid_person(&b.s("name"), &b.s("email"))?;
     app.db.exec("UPDATE users SET name=?,email=? WHERE id=?", params![b.s("name"), b.s("email"), ctx.id])?;
     ok()
 }
@@ -161,8 +171,11 @@ pub async fn totp(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
             Ok(Json(json!({"secret": s, "uri": format!("otpauth://totp/SORA%20PANEL:{}?secret={s}&issuer=SORA%20PANEL", ctx.username)})))
         }
         "enable" => {
+            let key = format!("confirm:{}", ctx.id);
+            if app.throttled(&key) { return Err(forbidden("Too many failed attempts. Try again in 15 minutes.")) }
             let u = ctx.user(&app, ctx.id)?;
-            let step = secret::totp_check(&app.vault.unseal(&u.s("totp_secret")), &b.s("code"), 0).ok_or_else(|| bad("That code is not valid. Check the clock on your phone."))?;
+            if u.s("totp_secret").is_empty() { return Err(bad("That code is not valid. Check the clock on your phone.")) }
+            let step = secret::totp_check(&app.vault.unseal(&u.s("totp_secret")), &b.s("code"), 0).ok_or_else(|| { app.failed(&key); bad("That code is not valid. Check the clock on your phone.") })?;
             app.db.exec("UPDATE users SET totp_enabled=1,totp_last=? WHERE id=?", [step, ctx.id])?;
             ctx.log(&app, "2fa.enable", "");
             ok()

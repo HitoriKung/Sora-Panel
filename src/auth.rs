@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 
 pub const COOKIE: &str = "sora_session";
+/// Over HTTPS the name says that only this very host may set it, so a website on a neighbouring
+/// subdomain cannot slip somebody a session of its own.
+pub const SAFE_COOKIE: &str = "__Host-sora_session";
 const IDLE: i64 = 8 * 3600;
 
 /// The signed in account behind a request.
@@ -35,8 +38,9 @@ pub struct Inside(pub Ctx);
 const CALLS: u32 = 120;
 pub fn count_call(app: &S, token: &str) -> Result<(), E> {
     let mut m = app.api_calls.lock().unwrap();
-    m.retain(|_, (t, _)| t.elapsed().as_secs() < 60);
+    if m.len() > 1000 { m.retain(|_, (t, _)| t.elapsed().as_secs() < 60) }
     let e = m.entry(token.into()).or_insert((std::time::Instant::now(), 0));
+    if e.0.elapsed().as_secs() >= 60 { *e = (std::time::Instant::now(), 0) }
     e.1 += 1;
     if e.1 > CALLS { return Err(E::Http(StatusCode::TOO_MANY_REQUESTS, format!("An API token can make {CALLS} requests per minute"))) }
     Ok(())
@@ -90,7 +94,7 @@ impl FromRequestParts<S> for Ctx {
             app.db.exec("UPDATE api_tokens SET used_at=CURRENT_TIMESTAMP WHERE token=?", [&h])?;
             (r.i("user_id"), None, String::new())
         } else {
-            let t = cookie(&p.headers, COOKIE).ok_or_else(|| deny("Please sign in"))?;
+            let t = cookie(&p.headers, if app.cfg.panel_tls || p.extensions.get::<Https>().is_some() { SAFE_COOKIE } else { COOKIE }).ok_or_else(|| deny("Please sign in"))?;
             // A custom header cannot be sent cross-origin without CORS approval, which is never given.
             if !matches!(p.method, Method::GET | Method::HEAD) && !p.headers.contains_key("x-sora") {
                 return Err(forbidden("Missing X-Sora header"));
@@ -221,6 +225,12 @@ pub fn usage_summary(app: &S, uid: i64) -> Result<Value, E> {
 pub fn valid_username(u: &str) -> Result<(), E> {
     let good = (3..=16).contains(&u.len()) && u.as_bytes()[0].is_ascii_lowercase() && u.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     if !good || !crate::paths::portable(u) { return Err(bad("Usernames use 3 to 16 lowercase letters or digits and start with a letter")) }
+    Ok(())
+}
+/// Name and email of an account. The address may be left out.
+pub fn valid_person(name: &str, email: &str) -> Result<(), E> {
+    if name.chars().count() > 100 || name.chars().any(|c| c.is_control()) { return Err(bad("The name can have 100 characters")) }
+    if !email.is_empty() && !crate::services::mail::valid_address(email) { return Err(bad("Enter a full email address")) }
     Ok(())
 }
 pub fn valid_password(p: &str) -> Result<(), E> {
