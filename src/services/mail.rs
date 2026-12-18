@@ -65,6 +65,10 @@ pub fn store(app: &S, m: &Value, folder_name: &str, from: &str, raw: &[u8], seen
     if used + raw.len() > (m.i("quota_mb") as usize) << 20 || app.room(m.i("user_id")) < raw.len() as u64 {
         bail!("mailbox is full");
     }
+    put(app, m, folder_name, from, raw, seen)
+}
+/// The same without asking for room.
+pub fn put(app: &S, m: &Value, folder_name: &str, from: &str, raw: &[u8], seen: bool) -> anyhow::Result<i64> {
     let dir = folder(app, m);
     std::fs::create_dir_all(&dir)?;
     let file = format!("{}.eml", secret::random(24));

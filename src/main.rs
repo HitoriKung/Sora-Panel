@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod db;
 mod error;
+mod jail;
 mod os;
 mod paths;
 mod secret;
@@ -139,7 +140,8 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
     app.reload_denied();
     app.guard.reload(&app);
     #[cfg(unix)]
-    tokio::spawn(services::guard::kernel::run(app.clone()));
+    { tokio::spawn(services::guard::kernel::run(app.clone())); tokio::spawn(services::lists::watch(app.clone())); }
+    services::shield::reload(&app);
     services::brand::reload(&app);
     services::tls::reload(&app);
     services::web::reload(&app);
@@ -158,6 +160,7 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
             }
             let _ = services::start(&a, n).await;
         }
+        services::runtimes::mend(&a);
         services::apps::start_all(&a);
     });
 

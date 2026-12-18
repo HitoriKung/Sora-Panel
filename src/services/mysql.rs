@@ -96,6 +96,14 @@ async fn create_user_on(c: &mut Conn, db: &str, user: &str, pass: &str) -> Resul
 pub async fn create_user(app: &S, db: &str, user: &str, pass: &str) -> Result<(), E> {
     create_user_on(&mut root(app).await?, db, user, pass).await
 }
+/// With a password that is only known in its scrambled form.
+pub async fn create_user_scrambled(app: &S, db: &str, user: &str, hash: &str) -> Result<(), E> {
+    if hash.len() != 41 || !hash.starts_with('*') || !hash[1..].bytes().all(|b| b.is_ascii_hexdigit()) { return Err(bad("This password cannot be taken over")) }
+    let first = secret::random(32);
+    let mut c = root(app).await?;
+    create_user_on(&mut c, db, user, &first).await?;
+    c.query_drop(format!("ALTER USER '{}'@'%' IDENTIFIED BY PASSWORD '{hash}'", ident(user)?)).await.map_err(sql_err)
+}
 pub async fn set_password(app: &S, user: &str, pass: &str) -> Result<(), E> {
     root(app).await?.query_drop(format!("ALTER USER '{}'@'%' IDENTIFIED BY {}", ident(user)?, quote(pass))).await.map_err(sql_err)
 }

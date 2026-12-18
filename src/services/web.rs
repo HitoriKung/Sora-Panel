@@ -1,5 +1,5 @@
 //! The public web server: virtual hosts, static files, PHP, redirects and proxying to apps.
-use super::{fastcgi, guard, patient::{self, Patient}, tls};
+use super::{fastcgi, guard, patient::{self, Patient}, shield, tls};
 use crate::{auth, db::J, os, paths, secret, state::S};
 use axum::{
     body::Body,
@@ -55,6 +55,7 @@ pub struct Site {
     pub errors: Option<Value>,
     /// Websites that may show its pictures, and whether search engines may.
     pub hotlink: Option<(Vec<String>, bool)>,
+    pub shield: shield::Choice,
 }
 
 impl Site {
@@ -183,6 +184,7 @@ pub fn reload(app: &S) {
                 allow.extend(h.s("allow").split([' ', ',', '\n']).map(|x| x.trim().trim_start_matches("*.").to_lowercase()).filter(|x| x.contains('.')));
                 (allow, h.b("engines"))
             }),
+            shield: shield::Choice::read(&serde_json::from_str(&d.s("shield")).unwrap_or_default()),
         });
         if d["kind"] == "domain" {
             m.insert(format!("www.{name}"), site.clone());
@@ -337,6 +339,11 @@ async fn handle(app: &S, site: Arc<Site>, req: Request<Incoming>, ip: IpAddr, se
         Ok(p) => p.to_string(),
         Err(_) => return page(400, "Bad request", "The address is not valid."),
     };
+    if shield::mode() < 2 && site.shield.covers(&path) {
+        if let Some(why) = shield::address(req.uri().path(), req.uri().query().unwrap_or(""), req.headers()) {
+            if shield::caught(app, site.owner, site.id, ip, why, &pq) { return stopped() }
+        }
+    }
     if let Some((_, to, code)) = site.redirects.iter().find(|(p, _, _)| p.trim_end_matches('/') == path.trim_end_matches('/')) {
         return redirect(*code, to);
     }
@@ -378,6 +385,9 @@ async fn handle(app: &S, site: Arc<Site>, req: Request<Incoming>, ip: IpAddr, se
     let r = files(app, &site, req, Peer { ip, secure, host, user: &user }, &path).await;
     own_error(&site, thai, r)
 }
+
+/// The answer to an attack.
+fn stopped() -> Response<Body> { page(403, "This request was blocked", "It looks like an attack on this website. If you did nothing unusual, please tell the owner of the website what you were doing.") }
 
 pub struct Peer<'a> {
     pub ip: IpAddr,
@@ -605,6 +615,13 @@ pub async fn php(app: &S, site: &Site, req: Request<Incoming>, peer: Peer<'_>, f
         let Ok(_one) = (if unsized_ { LARGE.acquire().await.map(Some) } else { Ok(None) }) else { return too_many() };
         match axum::body::to_bytes(body, 32 << 20).await {
             Ok(b) => {
+                // Only websites, never phpMyAdmin or webmail, whose whole purpose is to take such text.
+                if site.id > 0 && shield::mode() < 2 && site.shield.covers(parts.uri.path()) {
+                    let kind = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+                    if let Some(why) = shield::body(parts.uri.path(), kind, &b) {
+                        if shield::caught(app, site.owner, site.id, peer.ip, why, parts.uri.path()) { return stopped() }
+                    }
+                }
                 len = Some(b.len() as u64);
                 body = b.into()
             }
@@ -612,6 +629,9 @@ pub async fn php(app: &S, site: &Site, req: Request<Incoming>, peer: Peer<'_>, f
             Err(_) => return page(413, "Upload too large", "Send the request with a Content-Length."),
         }
     }
+    let form = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.to_ascii_lowercase().starts_with("multipart/"));
+    if site.id > 0 && form { super::scan::mark(site.owner) }
+    let login = site.id > 0 && parts.method == Method::POST && parts.uri.path().ends_with("/wp-login.php") && parts.uri.query().is_none_or(|q| !q.contains("action="));
     let script = format!("{}/{}", at.base, paths::rel(&site.docroot, file));
     let port = at.port;
     let mut p: Vec<(String, String)> = [
@@ -670,6 +690,8 @@ pub async fn php(app: &S, site: &Site, req: Request<Incoming>, peer: Peer<'_>, f
     let log = app.cfg.logs().join(site.key()).join("php-error.log");
     match fastcgi::request(lease, p, body, log).await {
         Ok((h, rx)) => {
+            // WordPress sends people on who know the password, and shows the form again to all others.
+            if login && h.status == 200 { guard::wrong(app, &peer.ip.to_canonical().to_string()) }
             let mut b = Response::builder().status(StatusCode::from_u16(h.status).unwrap_or(StatusCode::OK));
             for (k, v) in &h.headers {
                 if hop(&k.to_lowercase()) {

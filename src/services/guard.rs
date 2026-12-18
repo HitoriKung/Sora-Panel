@@ -15,6 +15,8 @@ const HEAVY: u32 = 24;
 const REFUSED: u32 = 400;
 /// Wrong passwords within 15 minutes, at any door of the server, that lead to a block.
 const WRONG: u32 = 30;
+/// Attacks on websites within ten minutes that lead to a block.
+const ATTACKS: u32 = 12;
 /// Many visitors share these addresses, so they get much more and are never blocked.
 const SHARED: &[&str] = &[
     "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
@@ -28,7 +30,7 @@ struct Rules { on: bool, conns: u32, rate: f32, free: Vec<(IpAddr, u8)>, shared:
 impl Default for Rules {
     fn default() -> Self { Rules { on: true, conns: CONNS as u32, rate: RATE as f32, free: vec![], shared: SHARED.iter().filter_map(|c| parse_cidr(c)).collect() } }
 }
-struct Source { open: u32, heavy: u32, left: f32, mail: f32, dns: f32, at: Instant, refused: (u32, Instant), wrong: (u32, Instant) }
+struct Source { open: u32, heavy: u32, left: f32, mail: f32, dns: f32, at: Instant, refused: (u32, Instant), wrong: (u32, Instant), attacks: (u32, Instant) }
 #[derive(Clone)]
 struct Block { until: Instant, times: u32, why: &'static str, since: i64 }
 
@@ -65,7 +67,7 @@ impl Guard {
         let now = Instant::now();
         // Whoever was quiet for a while has all of its share back, so there is nothing to remember.
         if m.len() >= 50_000 && !m.contains_key(&ip) { m.retain(|_, s| s.open + s.heavy > 0 || s.at.elapsed().as_secs() < 20); }
-        let s = m.entry(ip).or_insert(Source { open: 0, heavy: 0, left: rate * 10.0, mail: 60.0, dns: 60.0, at: now, refused: (0, now), wrong: (0, now) });
+        let s = m.entry(ip).or_insert(Source { open: 0, heavy: 0, left: rate * 10.0, mail: 60.0, dns: 60.0, at: now, refused: (0, now), wrong: (0, now), attacks: (0, now) });
         let gone = now.duration_since(s.at).as_secs_f32();
         s.left = (s.left + gone * rate).min(rate * 10.0);
         s.mail = (s.mail + gone).min(60.0);
@@ -155,6 +157,14 @@ pub fn wrong(app: &S, ip: &str) {
     if n >= WRONG && more == 1.0 { block(app, ip, "Too many wrong passwords", 3600) }
 }
 
+/// An attack that was stopped at a website. Whoever goes on trying is kept away from the whole server.
+pub fn attack(app: &S, ip: IpAddr) {
+    let more = { let r = app.guard.rules.read().unwrap(); let Some(m) = share(&r, ip.to_canonical()) else { return }; m };
+    let ip = net(ip);
+    let n = app.guard.with(ip, 1.0, |s| { if s.attacks.1.elapsed().as_secs() > 600 { s.attacks = (0, Instant::now()) } s.attacks.0 += 1; s.attacks.0 });
+    if n >= ATTACKS && more == 1.0 { block(app, ip, "Attacks on websites", 3600) }
+}
+
 /// Block an address: the first time briefly, up to a day when it comes back.
 fn block(app: &S, ip: IpAddr, why: &'static str, secs: u64) {
     let long = {
@@ -169,7 +179,7 @@ fn block(app: &S, ip: IpAddr, why: &'static str, secs: u64) {
         m.insert(ip, Block { until: now + Duration::from_secs(long), times: times + 1, why, since: chrono::Utc::now().timestamp() });
         long
     };
-    if let Some(s) = app.guard.who.lock().unwrap().get_mut(&ip) { s.refused.0 = 0; s.wrong.0 = 0; }
+    if let Some(s) = app.guard.who.lock().unwrap().get_mut(&ip) { s.refused.0 = 0; s.wrong.0 = 0; s.attacks.0 = 0; }
     app.audit("system", "guard.block", &format!("{ip} for {} min: {why}", long / 60), &ip.to_string());
     #[cfg(unix)]
     kernel::send(app, kernel::Order::Block(ip, long));
@@ -178,8 +188,14 @@ fn block(app: &S, ip: IpAddr, why: &'static str, secs: u64) {
 pub fn lift(app: &S, ip: IpAddr) {
     let ip = net(ip);
     app.guard.blocks.write().unwrap().remove(&ip);
+    super::lists::ssh_lift(app, ip);
     #[cfg(unix)]
     kernel::send(app, kernel::Order::Free(ip));
+}
+/// The firewall learns of a new or removed application.
+pub fn reload(_app: &S) {
+    #[cfg(unix)]
+    kernel::send(_app, kernel::Order::Reload);
 }
 pub fn status(app: &S) -> Value {
     let now = Instant::now();
@@ -193,7 +209,7 @@ pub fn status(app: &S) -> Value {
     let wall = kernel::ready();
     #[cfg(windows)]
     let wall = false;
-    json!({"on": r.on, "conns": r.conns, "rate": r.rate as i64, "blocked": v, "total": total, "firewall": wall})
+    json!({"on": r.on, "conns": r.conns, "rate": r.rate as i64, "blocked": v, "total": total, "firewall": wall, "rooms": crate::jail::level() > 0, "lists": super::lists::status(app)})
 }
 
 /// The firewall of Linux (nftables), in a table of the panel's own. Rules of others stay as they are.
@@ -203,7 +219,7 @@ pub mod kernel {
     use std::sync::{atomic::{AtomicBool, Ordering}, OnceLock};
     use tokio::sync::mpsc;
 
-    pub enum Order { Block(IpAddr, u64), Free(IpAddr), Reload }
+    pub enum Order { Block(IpAddr, u64), Free(IpAddr), Ssh(IpAddr, u64), Reload }
     static QUEUE: OnceLock<mpsc::Sender<Order>> = OnceLock::new();
     static READY: AtomicBool = AtomicBool::new(false);
     pub fn ready() -> bool { READY.load(Ordering::Relaxed) }
@@ -217,15 +233,29 @@ pub mod kernel {
         let (t, ports, dns) = (table(app), ports.join(","), c.dns_port);
         // Programs of customers are reached through their domain, never directly from outside. And mail
         // leaves through the panel, where the limits for spam are, not straight from a customer's script.
+        let (known4, known6) = super::super::lists::known(app);
+        let set = |v: &[String]| if v.is_empty() { String::new() } else { format!(" elements = {{ {} }}", v.join(",")) };
+        // Programs listen on this server only, and each one answers to its own account alone.
+        let mine = set(&app.db.rows("SELECT user_id,port FROM apps", []).unwrap_or_default().iter().map(|a| format!("{} . {}", 70_000 + a.i("user_id"), a.i("port"))).collect::<Vec<_>>());
+        let (known4, known6, ssh) = (set(&known4), set(&known6), super::super::lists::ssh_port());
         format!("add table inet {t}; delete table inet {t}; table inet {t} {{
  set out4 {{ type ipv4_addr; size 65535; flags timeout; }}
  set out6 {{ type ipv6_addr; size 65535; flags interval,timeout; }}
  set new4 {{ type ipv4_addr; size 65535; flags dynamic,timeout; timeout 10s; }}
  set new6 {{ type ipv6_addr; size 65535; flags dynamic,timeout; timeout 10s; }}
+ set bad4 {{ type ipv4_addr; flags interval; auto-merge;{known4} }}
+ set bad6 {{ type ipv6_addr; flags interval; auto-merge;{known6} }}
+ set ssh4 {{ type ipv4_addr; size 65535; flags timeout; }}
+ set ssh6 {{ type ipv6_addr; size 65535; flags interval,timeout; }}
+ set mine {{ type uid . inet_service;{mine} }}
  chain input {{ type filter hook input priority -5; policy accept;
   iifname \"lo\" accept
   tcp dport {{ {ports} }} ip saddr @out4 drop
   tcp dport {{ {ports} }} ip6 saddr @out6 drop
+  tcp dport {{ {ports} }} ip saddr @bad4 drop
+  tcp dport {{ {ports} }} ip6 saddr @bad6 drop
+  tcp dport {ssh} tcp flags & (syn|ack) == syn ip saddr @ssh4 drop
+  tcp dport {ssh} tcp flags & (syn|ack) == syn ip6 saddr @ssh6 drop
   udp dport {dns} ip saddr @out4 drop
   udp dport {dns} ip6 saddr @out6 drop
   tcp dport {{ {ports} }} tcp flags & (syn|ack) == syn add @new4 {{ ip saddr limit rate over 100/second burst 400 packets }} drop
@@ -233,7 +263,10 @@ pub mod kernel {
   tcp dport 20001-29999 tcp flags & (syn|ack) == syn drop
  }}
  chain output {{ type filter hook output priority 0; policy accept;
+  oifname \"lo\" meta skuid . tcp dport @mine accept
+  oifname \"lo\" meta skuid 70000-99999 tcp dport 20001-29999 tcp flags & (syn|ack) == syn reject with tcp reset
   oifname \"lo\" accept
+  meta skuid 70000-99999 ip daddr 169.254.0.0/16 reject
   tcp dport 25 meta skuid 70000-99999 reject with tcp reset
  }}
 }}")
@@ -250,13 +283,14 @@ pub mod kernel {
                 READY.store(true, Ordering::Relaxed);
                 let now = Instant::now();
                 let left: Vec<_> = app.guard.blocks.read().unwrap().iter().filter(|(_, b)| b.until > now).map(|(ip, b)| (*ip, (b.until - now).as_secs())).collect();
-                for (ip, s) in left { let _ = element(app, "add", ip, Some(s)).await; }
+                for (ip, s) in left { let _ = element(app, "add", false, ip, Some(s)).await; }
+                for (ip, s) in super::super::lists::ssh_blocked() { let _ = element(app, "add", true, ip, Some(s)).await; }
             }
             Err(e) => { READY.store(false, Ordering::Relaxed); tracing::warn!("the firewall is not used: {e:#}") }
         }
     }
-    async fn element(app: &S, what: &str, ip: IpAddr, secs: Option<u64>) -> anyhow::Result<()> {
-        let (set, ip) = match ip { IpAddr::V4(a) => ("out4", a.to_string()), IpAddr::V6(a) => ("out6", format!("{a}/64")) };
+    async fn element(app: &S, what: &str, door: bool, ip: IpAddr, secs: Option<u64>) -> anyhow::Result<()> {
+        let (set, ip) = match ip { IpAddr::V4(a) => (if door { "ssh4" } else { "out4" }, a.to_string()), IpAddr::V6(a) => (if door { "ssh6" } else { "out6" }, format!("{a}/64")) };
         let life = secs.map(|s| format!(" timeout {}s", s.max(1))).unwrap_or_default();
         nft(&format!("{what} element inet {} {set} {{ {ip}{life} }}", table(app))).await
     }
@@ -270,8 +304,10 @@ pub mod kernel {
             let r = match o {
                 Order::Reload => { apply(&app).await; Ok(()) }
                 _ if !ready() => Ok(()),
-                Order::Block(ip, s) => element(&app, "add", ip, Some(s)).await,
-                Order::Free(ip) => { let _ = element(&app, "delete", ip, None).await; Ok(()) }
+                Order::Block(ip, s) => element(&app, "add", false, ip, Some(s)).await,
+                Order::Ssh(ip, 0) => { let _ = element(&app, "delete", true, ip, None).await; Ok(()) }
+                Order::Ssh(ip, s) => element(&app, "add", true, ip, Some(s)).await,
+                Order::Free(ip) => { let _ = element(&app, "delete", false, ip, None).await; Ok(()) }
             };
             if let Err(e) = r { tracing::warn!("firewall: {e:#}") }
         }

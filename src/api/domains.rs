@@ -364,7 +364,7 @@ pub async fn dns(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
     let d = ctx.own(&app, "domains", id)?;
     Ok(Json(json!({"domain": d.s("name"), "records": app.db.rows("SELECT * FROM dns_records WHERE domain_id=? ORDER BY name<>'@',name,type", [id])?})))
 }
-fn dns_values(b: &Value, zone: &str) -> Result<(String, String, String, i64, i64), E> {
+pub fn dns_values(b: &Value, zone: &str) -> Result<(String, String, String, i64, i64), E> {
     let (n, t, v, ttl, prio) = (b.s("name").to_lowercase(), b.s("type"), b.s("value"), b.i("ttl"), b.i("prio"));
     let n = if n.is_empty() { "@".to_string() } else { n };
     let f = dnsd::fqdn(&n, zone);
@@ -382,7 +382,7 @@ fn dns_values(b: &Value, zone: &str) -> Result<(String, String, String, i64, i64
     }
     Ok((n, t, v, ttl, prio))
 }
-fn cname_clash(app: &S, dom: i64, id: i64, n: &str, t: &str) -> Result<(), E> {
+pub fn cname_clash(app: &S, dom: i64, id: i64, n: &str, t: &str) -> Result<(), E> {
     let c = app.db.int("SELECT COUNT(*) FROM dns_records WHERE domain_id=?1 AND id<>?2 AND name=?3 AND (type='CNAME' OR ?4='CNAME')", params![dom, id, n, t])?;
     if c > 0 { Err(bad("A CNAME cannot share its name with other records")) } else { Ok(()) }
 }

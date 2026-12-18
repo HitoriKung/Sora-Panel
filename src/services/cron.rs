@@ -44,6 +44,29 @@ pub fn matches(expr: &str, t: &DateTime<Local>) -> Option<bool> {
     Some(min.contains(&t.minute()) && hour.contains(&t.hour()) && mon.contains(&t.month()) && days)
 }
 
+/// The next times a schedule is due, at most a year ahead.
+pub fn next(expr: &str, n: usize) -> Option<Vec<i64>> {
+    let f: Vec<&str> = expr.split_whitespace().collect();
+    if f.len() != 5 { return None }
+    let (min, hour) = (field(f[0], 0, 59)?, field(f[1], 0, 23)?);
+    let now = Local::now();
+    matches(expr, &now)?;
+    let (mut v, today) = (vec![], now.date_naive());
+    let (mut min, mut hour) = (min, hour);
+    min.sort(); min.dedup(); hour.sort(); hour.dedup();
+    for d in 0..366 {
+        let day = today + chrono::Days::new(d);
+        // Whether the day fits is asked at a time that fits by itself.
+        let Some(noon) = day.and_hms_opt(hour[0], min[0], 0).and_then(|t| t.and_local_timezone(Local).earliest()) else { continue };
+        if matches(expr, &noon) != Some(true) { continue }
+        for h in &hour { for m in &min {
+            let Some(t) = day.and_hms_opt(*h, *m, 0).and_then(|t| t.and_local_timezone(Local).earliest()) else { continue };
+            if t > now { v.push(t.timestamp()); if v.len() >= n { return Some(v) } }
+        } }
+    }
+    Some(v)
+}
+
 pub async fn run(app: S) {
     let mut last = Local::now().timestamp() / 60;
     loop {
@@ -109,11 +132,11 @@ async fn work(app: &S, j: &Value) -> anyhow::Result<String> {
             if !crate::auth::apps_allowed(app, user.i("id")) {
                 bail!("this plan does not allow running programs");
             }
-            apps::build(app, user.i("id"), &user.s("username"), "", &j.s("command"), "", "")?
+            apps::build(app, user.i("id"), &user.s("username"), "", &j.s("command"), "", "", "")?
         }
         _ => bail!("unknown task type"),
     };
-    super::limits::prepare(app, user.i("id"), &mut cmd)?;
+    let _cell = super::limits::cell(app, user.i("id"), &mut cmd)?;
     let child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
     super::limits::hold(app, user.i("id"), &child)?;
     let _all = os::Group::of(&child);
@@ -170,5 +193,9 @@ mod tests {
         ] {
             assert_eq!(matches(e, &t), want, "{e}");
         }
+        let v = next("*/15 * * * *", 3).unwrap();
+        assert!(v.len() == 3 && v[1] - v[0] == 900 && v[0] % 900 == 0);
+        assert_eq!(next("0 0 31 2 *", 1).unwrap().len(), 0);
+        assert!(next("61 * * * *", 1).is_none());
     }
 }

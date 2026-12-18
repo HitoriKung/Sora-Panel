@@ -1,5 +1,5 @@
-// Applications: your instances as cards, and a store of templates to start new ones.
-import { state, h, t, icon, get, post, put, del, upload, size, count, siteUrl, toast, act, btn, quiet, tag, dialog, head, panel, staff, page, every, go, refresh } from "./core.js";
+// Applications: the list of what runs, and a page to start something new.
+import { state, h, t, icon, get, post, put, del, upload, size, count, siteUrl, toast, act, btn, quiet, tag, dialog, head, panel, formPanel, staff, page, every, go, refresh, popup } from "./core.js";
 
 /** [name, letters on the tile, colour, what it is for] */
 const KINDS = {
@@ -10,17 +10,25 @@ const KINDS = {
   fastapi: ["FastAPI", "FA", "#05796d", "APIs in Python"],
   bun: ["Bun", "Bu", "#8d5640", "Fast TypeScript server"],
   go: ["Go", "Go", "#00708d", "Compiled programs"],
+  "discord-js": ["Discord bot (Node.js)", "", "#5865f2", "With discord.js"],
+  "discord-py": ["Discord bot (Python)", "", "#5865f2", "With discord.py"],
+  "worker-js": ["Node.js program", "JS", "#37753a", "Runs in the background"],
+  "worker-py": ["Python program", "Py", "#2a7286", "Runs in the background"],
   hub: ["GitHub", "", "#24292f", "Updates itself on every push"],
   own: ["Your own project", "", "", "Upload a ZIP file"],
 };
+/** Templates without visitors. */
+const QUIET = ["discord-js", "discord-py", "worker-js", "worker-py"];
+export const isBot = (a) => /^discord-/.test(a.kind) || /^DISCORD_TOKEN=/m.test(a.env || "");
 const LANG = { node: "Node.js", python: "Python", bun: "Bun", go: "Go" };
-export const kindName = (a) => (KINDS[a.kind] && a.kind !== "own" ? KINDS[a.kind][0] : LANG[a.runtime] || t("Your own project"));
+export const kindName = (a) => (KINDS[a.kind] && a.kind !== "own" ? t(KINDS[a.kind][0]) : LANG[a.runtime] || t("Your own project"));
 export function stateTag(a) {
   const s = a.state, broken = /^(installation )?failed|^stopped \(/.test(s);
   return tag(...(s === "running" ? ["Running", "good"] : s === "installing" ? ["Installing"] : s === "stopped" ? ["Stopped"] : s === "starting" ? ["Starting"] : s === "no start command" ? ["Waiting for files", "warn"] : broken ? ["Failed", "bad"] : ["Blocked", "warn"]));
 }
 export const tile = (kind, lang) => {
   if (kind === "hub") return h("span", { class: "apptile", "aria-hidden": "true", style: `background:${KINDS.hub[2]}` }, icon("branch"));
+  if (/^discord-/.test(kind)) return h("span", { class: "apptile", "aria-hidden": "true", style: `background:${KINDS[kind][2]}` }, icon("bot"));
   const k = KINDS[kind] && kind !== "own" ? KINDS[kind] : lang && KINDS[{ python: "flask" }[lang] || lang];
   const own = KINDS[kind] && kind !== "own";
   return h("span", { class: "apptile", "aria-hidden": "true", style: k ? `background:${k[2]}` : null }, k ? (own ? k[1] : { node: "JS", python: "Py", bun: "Bu", go: "Go" }[lang]) : icon(kind === "own" ? "up" : "app"));
@@ -63,45 +71,6 @@ export async function around() {
 }
 const accounts = (c) => c.users.map((u) => [u.id, u.id === c.me ? `${u.username} (you)` : u.username]);
 
-async function create(c, kind, site) {
-  const { rt, mains, sites, me } = c, hub = kind === "hub", own = kind === "own" || hub, named = (d) => (staff() ? `${d.name} (${d.owner})` : d.name);
-  const lang = rt.templates.find((x) => x.id === kind)?.lang, vs = lang === "node" ? versions(rt, lang) : [], zip = kind === "own" && zipField();
-  const wheres = [mains.length && ["sub", "A new subdomain"], sites.length && ["site", "One of my websites"], ["new", "A new domain"], ["", "Choose later"]].filter(Boolean);
-  const hint = `If the DNS of this name is managed elsewhere, such as Cloudflare, add an A record that points to ${c.ip}.`;
-  const r = await dialog({
-    title: hub ? "New application from GitHub" : own ? "Add your own project" : `Create ${KINDS[kind][0]} application`, label: hub ? "Create and deploy" : own ? "Create application" : "Create and install",
-    text: own ? "Node.js, Python, Bun and Go projects are recognised by their files." : "The panel installs everything and starts it. You can replace the files with your own at any time.",
-    body: zip && zip.box,
-    fields: [
-      ...(hub ? repoFields() : []),
-      { name: "name", label: "Name", value: own ? "My app" : KINDS[kind][0], required: true },
-      { name: "where", label: "Address", type: "select", value: site ? "site" : wheres[0][0], options: wheres },
-      mains.length && { pair: [
-        { name: "sub", label: "Subdomain", value: slug(own ? "app" : KINDS[kind][0].replace(".", "")), required: true, show: (v) => v.where === "sub" },
-        { name: "parent", label: "Of the domain", type: "select", value: mains.find((d) => d.user_id === me)?.id, options: mains.map((d) => [d.id, named(d)]), show: (v) => v.where === "sub", hint },
-      ] },
-      sites.length && { name: "domain_id", label: "Website", type: "select", value: site?.id, options: sites.map((d) => [d.id, named(d)]), show: (v) => v.where === "site", hint: "Visitors see the application instead of the files of this website. The files are kept." },
-      { name: "domain", label: "Domain", placeholder: "example.com", required: true, show: (v) => v.where === "new", hint },
-      staff() && { name: "user_id", label: "Account", type: "select", value: me, options: accounts(c), show: (v) => v.where === "new" || !v.where },
-      vs.length > 1 && { name: "runtime", label: "Version", type: "select", value: (vs.find((r) => r.version) || vs[1] || vs[0]).name, options: vs.map((r) => [r.name, r.title]) },
-      limits(),
-    ].filter(Boolean),
-    submit: async (v) => {
-      const b = numbers({ kind: hub ? "own" : kind, name: v.name, cpu_pct: v.cpu_pct, ram_mb: v.ram_mb, runtime: v.runtime || "" });
-      if (v.user_id) b.user_id = Number(v.user_id);
-      if (v.where === "sub") { const p = mains.find((d) => d.id === Number(v.parent)); b.domain = `${v.sub.trim()}.${p.name}`; b.user_id = p.user_id; }
-      if (v.where === "site") { const d = sites.find((d) => d.id === Number(v.domain_id)); b.domain_id = d.id; b.user_id = d.user_id; }
-      if (v.where === "new") b.domain = v.domain.trim();
-      if (!staff()) delete b.user_id;
-      const x = await post("/apps", b);
-      // The application exists from here on, so a failed step must not make a second one.
-      if (zip?.file()) try { await send({ id: x.id, cwd: x.cwd, user_id: b.user_id || me }, zip.file(), zip.note); } catch (e) { toast(e.message, true); }
-      if (hub) try { await put("/deploys", { app: x.id, repo: v.repo, branch: v.branch, token: v.token, run: true }); } catch (e) { toast(e.message, true); x.retry = true; }
-      return x;
-    },
-  });
-  if (r) { if (!r.retry) toast(r.domain ? `The application will open at ${r.domain}` : "Application created"); go(`app/${r.id}${hub ? "/github" : ""}`); }
-}
 export const repoFields = (d) => [
   { name: "repo", label: "Repository", required: true, value: d ? `https://github.com/${d.repo}` : "", placeholder: "https://github.com/name/project" },
   { pair: [{ name: "branch", label: "Branch", value: d?.branch, placeholder: t("Main branch") }, { name: "token", label: "Access token", type: "password", generate: false, placeholder: d?.has_token ? "••••••••" : t("Only for private repositories"), autocomplete: "off" }] },
@@ -123,7 +92,7 @@ export async function reinstall(a, after) {
   const r = await dialog({ title: empty ? `Upload the project for ${a.name}` : `Reinstall ${a.name}?`, label: empty ? "Upload and install" : "Reinstall", danger: template, body: zip && zip.box, text: zip && !empty ? "A new ZIP file replaces files with the same name." : null, fields: empty ? [] : [{ name: "how", label: "What should happen?", type: "select", options: [
     ["again", "Install the libraries again, keep my files"], template && ["clean", "Start over with the original files"], a.kind === "own" && ["detect", "Look at the files again and find the commands"]].filter(Boolean),
     hint: template ? "Starting over deletes everything in the folder of this application." : null }],
-    submit: async (v) => (zip?.file() ? send(a, zip.file(), zip.note) : empty ? post(`/apps/${a.id}/install`, { detect: true }) : post(`/apps/${a.id}/install`, { clean: v.how === "clean", detect: v.how === "detect" })) });
+    submit: async (v) => (zip && zip.file() ? send(a, zip.file(), zip.note) : empty ? post(`/apps/${a.id}/install`, { detect: true }) : post(`/apps/${a.id}/install`, { clean: v.how === "clean", detect: v.how === "detect" })) });
   if (r) { toast("Installation started"); after(); }
 }
 export async function remove(a, after) {
@@ -138,18 +107,69 @@ async function command(c) {
     { name: "command", label: "Start command", required: true, placeholder: "node server.js", hint: "The program must listen on the port in the PORT variable." }, limits()].filter(Boolean), submit: (v) => post("/apps", numbers(v)) });
   if (r) { toast("Application created"); go(`app/${r.id}`); }
 }
+/** A bot can start once its token is there. */
+export const isReady = (a) => !/^discord-/.test(a.kind) || /^DISCORD_TOKEN=./m.test(a.env || "");
 /** Start, stop and restart, as far as each makes sense now. */
 export function switches(a, after, small) {
   const run = (x, m) => act(() => post(`/apps/${a.id}/${x}`), m, after), b = (l, ic, fn, main) => (small ? quiet(`${l} ${a.name}`, ic, fn) : btn(l, fn, { icon: ic, class: main ? "main" : "" }));
   return a.enabled ? [b("Restart", "redo", () => run("restart", "Application restarted")), b("Stop", "stop", () => run("stop", "Application stopped"))]
+    : /^discord-/.test(a.kind) && !isReady(a) ? small ? null : btn("Enter the token", () => go(`app/${a.id}/bot`), { icon: "key", class: "main" })
     : a.command ? b("Start", "play", () => run("start", "Application started"), 1) : a.deploy ? null : b("Upload project", "up", () => reinstall(a, after), 1);
 }
 /** Share of what the application may use, for a bar. */
 export const share = (a) => ({ cpu: ((a.cpu ?? 0) * 100) / (a.cpu_pct > 0 ? a.cpu_pct : 100), ram: ((a.ram || 0) * 100) / ((a.ram_mb > 0 ? a.ram_mb * 1048576 : state.me.server.memory) || 1) });
 export const what = (a, rt) => rt.runtimes.find((r) => r.name === a.runtime)?.title || (KINDS[a.kind] ? kindName(a) : t("Command"));
 
-// The shelves of the store, and what each template is good for.
-const SHELF = [["js", "JavaScript", ["node", "express", "next", "bun"]], ["python", "Python", ["flask", "fastapi"]], ["other", "Other languages", ["go"]], ["code", "From your own code", ["hub", "own"]]];
+// ---- The list ----
+export const broken = (a) => /^(installation )?failed|^stopped \(/.test(a.state);
+/** One word and a dot say how it is. */
+function condition(a) {
+  const [word, kind] = a.state === "running" ? ["Running", "on"] : a.state === "installing" ? ["Installing", "busy"] : a.state === "starting" ? ["Starting", "busy"] : broken(a) ? ["Failed", "bad"]
+    : a.state === "stopped" ? [isReady(a) ? (a.command ? "Stopped" : "Waiting for files") : "Waiting for its token", ""] : a.state === "no start command" ? ["Waiting for files", ""] : ["Blocked", "bad"];
+  return h("span", { class: "cond " + kind }, t(word));
+}
+page("apps", async (sub, kind) => {
+  if (sub === "new") return newPage(kind);
+  const c = await around(), { rt } = c, ok = state.me.apps_allowed;
+  let rows = await get("/apps"), show = "all", shown = "";
+  const row = (a) => h("article", { class: "lrow", onclick: (e) => e.target.closest("a,button") || go(`app/${a.id}`) },
+    tile(a.kind, a.runtime.split("-")[0]),
+    h("div", { class: "lmain" }, h("a", { class: "name", href: `#/app/${a.id}` }, a.name), h("div", { class: "small muted oneline" }, [what(a, rt), staff() && a.owner, a.deploy && a.deploy.repo].filter(Boolean).join(" · "))),
+    h("div", { class: "lmid" }, a.sites.length ? h("div", { class: "oneline" }, h("a", { href: siteUrl(a.sites[0].name, a.sites[0].ssl_type), target: "_blank", rel: "noopener" }, a.sites[0].name), a.sites.length > 1 && h("span", { class: "muted small" }, ` +${a.sites.length - 1}`)) : h("span", { class: "muted" }, t(a.web ? "No address" : "Runs in the background"))),
+    h("div", { class: "lstate" }, condition(a), h("span", { class: "small muted num" }, a.state === "running" ? `${a.cpu ?? 0}% · ${size(a.ram || 0)}` : a.state === "installing" && a.step ? `${a.step.pct}%` : "")),
+    h("div", { class: "lacts" }, switches(a, draw, 1), btn(`More for ${a.name}`, (e) => popup(e, [["Open", "right", () => go(`app/${a.id}`)], ["Console", "app", () => go(`app/${a.id}/console`)], ["Files", "folder", () => go(`files/${a.user_id}/${encodeURIComponent(a.cwd)}`)], a.web && ["Connect a website", "link", () => connect(c, a, null, draw)], 0, ["Delete application", "trash", () => remove(a, draw), { danger: true }]]), { icon: "dots", iconOnly: true, class: "quiet" })));
+  const list = h("div", { class: "llist" }), pick = h("div", { class: "seg", role: "group", "aria-label": t("Show") });
+  const want = { all: () => true, web: (a) => a.web, bots: (a) => !a.web };
+  async function draw(now) {
+    if (now !== true) rows = await get("/apps");
+    const s = JSON.stringify([rows, show]);
+    if (s === shown) return;
+    const f = list.contains(document.activeElement) && [...list.querySelectorAll("a,button")].indexOf(document.activeElement);
+    shown = s;
+    const mixed = rows.some((a) => a.web) && rows.some((a) => !a.web);
+    if (!mixed) show = "all";
+    pick.hidden = !mixed;
+    pick.replaceChildren(...[["all", "All"], ["web", "Websites and APIs"], ["bots", "Bots and programs"]].map(([k, l]) => h("button", { type: "button", "aria-pressed": String(k === show), onclick: () => { show = k; draw(true); } }, t(l), " ", h("span", { class: "num muted" }, rows.filter(want[k]).length))));
+    list.replaceChildren(...rows.filter(want[show]).map(row));
+    if (f !== false) list.querySelectorAll("a,button")[f]?.focus();
+  }
+  const empty = !rows.length;
+  await draw(true);
+  every(2500, () => document.querySelector("dialog[open],.drop.ctx") || draw().then(() => empty === !rows.length || refresh()).catch(() => {}));
+  const add = () => btn("New application", () => go("apps/new"), { class: "main", icon: "plus" });
+  return [
+    head("Applications", "Programs that run all the time: websites, APIs and bots.", ok && !empty && btn("Run a command", () => command(c), { icon: "code" }), ok && !empty && add()),
+    !ok && h("div", { class: "note" }, t("Your plan does not include applications. Ask your hosting provider to turn them on.")),
+    empty ? h("div", { class: "lempty" }, h("span", { class: "lface big" }, icon("app")), h("h2", null, t("No applications yet")), h("p", { class: "muted" }, t(ok ? "Start a website, an API or a Discord bot. Everything is installed for you." : "Your plan does not include applications.")), ok && add()) : [pick, list],
+  ];
+});
+
+// ---- Something new ----
+const SHELF = [
+  ["Website or API", "Has visitors. Opens at a domain or subdomain.", ["node", "express", "next", "bun", "flask", "fastapi", "go"]],
+  ["Bot or background program", "Runs all the time. Needs no domain.", ["discord-js", "discord-py", "worker-js", "worker-py"]],
+  ["Your own code", "A website or a bot, the panel finds out how to start it.", ["own", "hub"]],
+];
 const ABOUT = {
   node: "A plain Node.js server to start from. Good for small websites and webhooks.",
   express: "The most used web framework for Node.js, for websites, APIs and back ends.",
@@ -158,62 +178,83 @@ const ABOUT = {
   flask: "A small and simple Python web framework. Good for a first project.",
   fastapi: "Fast APIs in Python, with documentation made for you.",
   go: "A compiled program in Go. Very fast and light on memory.",
+  "discord-js": "A ready bot. Slash commands, replies and welcome messages are made in the panel, without code.",
+  "discord-py": "The same ready bot for everybody who prefers Python.",
+  "worker-js": "An empty program for any other bot or for work that repeats.",
+  "worker-py": "An empty Python program for any other bot or for work that repeats.",
   hub: "Connect a repository. Every push updates the application by itself.",
   own: "Upload a ZIP file with your Node.js, Python, Bun or Go project.",
 };
-page("apps", async () => {
-  const c = await around(), { rt } = c, ok = state.me.apps_allowed;
-  let rows = await get("/apps"), shelf = "all";
-  const there = (kind) => ["own", "hub"].includes(kind) || rt.can_install || rt.runtimes.some((r) => r.version && r.lang === rt.templates.find((x) => x.id === kind).lang);
-  const meter = (label, text, pct) => h("div", { class: "meter" }, h("span", null, t(label)), h("span", { class: "num" }, text), h("div", { class: "bar" }, h("i", { class: pct >= 90 ? "high" : "", style: `width:${Math.min(100, pct)}%` })));
-  function card(a) {
-    const on = a.state === "running", busy = a.state === "installing", broken = /^(installation )?failed|^stopped \(/.test(a.state), n = share(a);
-    return h("article", { class: "appcard" + (on ? " on" : ""), onclick: (e) => e.target.closest("a,button") || go(`app/${a.id}`) },
-      h("div", { class: "top" }, tile(a.kind, a.runtime.split("-")[0]),
-        h("div", { class: "what" }, h("a", { class: "name", href: `#/app/${a.id}` }, a.name), h("div", { class: "small muted" }, [what(a, rt), staff() && a.owner].filter(Boolean).join(" · "))), stateTag(a)),
-      h("div", { class: "addr" }, a.sites.length ? [...a.sites.slice(0, 2).map((s) => h("a", { href: siteUrl(s.name, s.ssl_type), target: "_blank", rel: "noopener" }, icon("globe"), h("span", null, s.name))), a.sites.length > 2 && h("span", { class: "muted small" }, `+${a.sites.length - 2}`)]
-        : btn("Connect a website", () => connect(c, a, null, draw), { icon: "link", class: "quiet" }), a.deploy && h("span", { class: "src small muted", title: `github.com/${a.deploy.repo}` }, icon("branch"), a.deploy.branch)),
-      busy ? h("div", { class: "use" }, h("div", { class: "bar" }, h("i", { class: a.step ? "" : "wait", style: `width:${a.step ? a.step.pct : 100}%` })), h("div", { class: "small muted" }, t(a.step?.msg || "Installing libraries")))
-        : on ? h("div", { class: "use two-up" }, meter("CPU", `${a.cpu ?? 0}%`, n.cpu), meter("RAM", size(a.ram || 0), n.ram))
-          : h("div", { class: "use small " + (broken ? "wrong" : "muted") }, t(a.state === "stopped" ? (a.command ? "The application is off." : "Upload your project to start.") : a.state)),
-      h("div", { class: "acts" }, switches(a, draw), h("a", { class: "btn", href: `#/app/${a.id}/console` }, icon("app"), t("Console"))));
-  }
-  const grid = h("div", { class: "appgrid" }), stats = h("div", { class: "appstats" });
-  let shown = "";
-  async function draw() {
-    rows = await get("/apps");
-    const s = JSON.stringify(rows);
-    if (s === shown) return;
-    // A drawn card that holds the keyboard focus gives it to its successor.
-    const f = grid.contains(document.activeElement) && [...grid.querySelectorAll("a,button")].indexOf(document.activeElement), up = rows.filter((a) => a.state === "running");
-    shown = s;
-    grid.replaceChildren(...(rows.length ? rows.map(card) : [h("div", { class: "appcard none" }, h("span", { class: "flag" }, icon("app")), h("b", null, t("No applications yet")), h("span", { class: "muted" }, t(ok ? "Pick one from the store below. It is installed and started for you." : "Your plan does not include applications.")))]));
-    const stat = (label, value, ic, hue) => h("div", { class: "stat", style: `--hue:${hue}` }, h("span", { class: "wi" }, icon(ic)), h("span", null, h("b", { class: "num" }, value), h("small", { class: "muted" }, t(label))));
-    stats.replaceChildren(...(rows.length ? [stat("Running", `${up.length} / ${rows.length}`, "play", 150), stat("Processor now", `${up.reduce((a, x) => a + (x.cpu || 0), 0).toFixed(0)}%`, "chip", 220), stat("Memory now", size(up.reduce((a, x) => a + (x.ram || 0), 0)), "pulse", 280), stat("Websites connected", count(rows.reduce((a, x) => a + x.sites.length, 0)), "globe", 255)] : []));
-    if (f !== false) grid.querySelectorAll("a,button")[f]?.focus();
-  }
-
-  const shelfs = h("div", { class: "seg wrap", role: "group", "aria-label": t("Kind") }), shelfGrid = h("div");
-  function drawStore() {
-    shelfs.replaceChildren(...[["all", "All"], ...SHELF].map(([k, l]) => h("button", { type: "button", "aria-pressed": String(k === shelf), onclick: () => { shelf = k; drawStore(); } }, t(l))));
-    shelfGrid.replaceChildren(h("div", { class: "goods" }, SHELF.filter(([k]) => shelf === "all" || shelf === k).flatMap(([, l, kinds]) => kinds.map((kind) => {
-      const can = there(kind), [name] = KINDS[kind], lang = rt.templates.find((x) => x.id === kind)?.lang;
-      return h("div", { class: "ware" + (can ? "" : " off") }, h("span", { class: "shelfname" }, t(l)), h("div", { class: "top" }, tile(kind, lang), h("div", null, h("b", null, kind === "own" ? t(name) : name), h("small", { class: "muted" }, t(KINDS[kind][3])))),
-        h("p", null, t(ABOUT[kind])),
-        h("div", { class: "foot" }, can ? btn("Create", () => create(c, kind), { class: "main", icon: "plus" }) : [tag("Not on this server yet", "warn"), state.me.user.role === "admin" && h("a", { class: "btn quiet", href: "#/software" }, t("Install language"))]));
-    }))));
-  }
-  const store = ok && h("section", { class: "store", id: "store" }, h("header", null, h("div", null, h("h2", null, t("App store")), h("p", { class: "muted" }, t("Choose a starting point. The panel installs it, gives it an address and keeps it running."))), shelfs), shelfGrid);
-  if (ok) drawStore();
-
-  await draw();
-  every(2500, () => document.querySelector("dialog[open]") || draw().catch(() => {}));
-  return [
-    head("Applications", "Run Node.js, Python and other web programs on your own domains.", ok && btn("Run a command", () => command(c), { icon: "code" }), ok && btn("New application", () => store.scrollIntoView({ behavior: "smooth", block: "start" }), { class: "main", icon: "plus" })),
-    !ok && h("div", { class: "note" }, t("Your plan does not include applications. Ask your hosting provider to turn them on.")),
-    stats, h("h2", { class: "section-title" }, t("Your applications")), grid, store,
-  ];
-});
+const back = (href, text) => h("a", { class: "back", href }, icon("back"), t(text));
+export const PORTAL = "https://discord.com/developers/applications";
+export const tokenSteps = () => h("ol", { class: "steps" },
+  h("li", null, t("Open the page for developers at Discord and press New Application."), " ", h("a", { href: PORTAL, target: "_blank", rel: "noopener noreferrer" }, t("Open Discord"))),
+  h("li", null, t("Choose Bot on the left and press Reset Token.")),
+  h("li", null, t("Copy the token and paste it here. Nobody else may see it: whoever has it controls the bot.")));
+async function newPage(kind) {
+  if (!state.me.apps_allowed) return [back("#/apps", "Applications"), head("New application"), h("div", { class: "note" }, t("Your plan does not include applications. Ask your hosting provider to turn them on."))];
+  const c = await around(), { rt } = c, admin = state.me.user.role === "admin";
+  const there = (k) => ["own", "hub"].includes(k) || rt.can_install || rt.runtimes.some((r) => r.version && r.lang === rt.templates.find((x) => x.id === k).lang);
+  if (KINDS[kind] && there(kind)) return form(c, kind);
+  return [back("#/apps", "Applications"), head("New application", "Choose what you want to run. You can replace the files with your own at any time."),
+    SHELF.map(([title, text, kinds]) => h("section", { class: "shelf" }, h("header", null, h("h2", null, t(title)), h("p", { class: "muted" }, t(text))),
+      h("div", { class: "shelves" }, kinds.map((k) => {
+        const can = there(k), inner = [tile(k, rt.templates.find((x) => x.id === k)?.lang), h("div", null, h("b", null, t(KINDS[k][0])), h("span", { class: "small muted" }, t(can ? ABOUT[k] : "Not on this server yet")))];
+        return can ? h("a", { class: "kindcard", href: `#/apps/new/${k}` }, inner) : h(admin ? "a" : "div", { class: "kindcard off", href: admin ? "#/software" : null }, inner);
+      }))))];
+}
+function form(c, kind) {
+  const { rt, mains, sites, me } = c, hub = kind === "hub", own = kind === "own" || hub, quietly = QUIET.includes(kind), discord = /^discord-/.test(kind);
+  const named = (d) => (staff() ? `${d.name} (${d.owner})` : d.name), web = (v) => !quietly && v.use !== "bot";
+  const lang = rt.templates.find((x) => x.id === kind)?.lang, vs = lang === "node" ? versions(rt, lang) : [], zip = kind === "own" && zipField();
+  const wheres = [mains.length && ["sub", "A new subdomain"], sites.length && ["site", "One of my websites"], ["new", "A new domain"], ["", "No address for now"]].filter(Boolean);
+  const hint = `If the DNS of this name is managed elsewhere, such as Cloudflare, add an A record that points to ${c.ip}.`;
+  const title = KINDS[kind][0], name = { own: "My app", hub: "My app", "discord-js": "My bot", "discord-py": "My bot" }[kind] || KINDS[kind][0];
+  const fields = [
+    ...(hub ? repoFields() : []),
+    { name: "name", label: "Name", value: name, required: true },
+    own && { name: "use", label: "What is it?", type: "select", value: "web", options: [["web", "A website or API with visitors"], ["bot", "A bot or program without visitors"]] },
+    !quietly && { name: "where", label: "Address", type: "select", value: wheres[0][0], options: wheres, show: web },
+    !quietly && mains.length && { pair: [
+      { name: "sub", label: "Subdomain", value: slug(own ? "app" : KINDS[kind][0].replace(".", "")), required: true, show: (v) => web(v) && v.where === "sub" },
+      { name: "parent", label: "Of the domain", type: "select", value: mains.find((d) => d.user_id === me)?.id, options: mains.map((d) => [d.id, named(d)]), show: (v) => web(v) && v.where === "sub", hint },
+    ] },
+    !quietly && sites.length && { name: "domain_id", label: "Website", type: "select", options: sites.map((d) => [d.id, named(d)]), show: (v) => web(v) && v.where === "site", hint: "Visitors see the application instead of the files of this website. The files are kept." },
+    !quietly && { name: "domain", label: "Domain", placeholder: "example.com", required: true, show: (v) => web(v) && v.where === "new", hint },
+    discord && { name: "token", label: "Token of the bot", type: "password", generate: false, autocomplete: "off", hint: "You can also enter it later. It is stored as a variable of this application." },
+    staff() && { name: "user_id", label: "Account", type: "select", value: me, options: accounts(c), show: (v) => !web(v) || v.where === "new" || !v.where },
+    vs.length > 1 && { name: "runtime", label: "Version", type: "select", value: (vs.find((r) => r.version) || vs[1] || vs[0]).name, options: vs.map((r) => [r.name, r.title]) },
+    limits(),
+  ].filter(Boolean);
+  const submit = async (v) => {
+    const b = numbers({ kind: hub ? "own" : kind, name: v.name, cpu_pct: v.cpu_pct, ram_mb: v.ram_mb, runtime: v.runtime || "" }), seen = web(v);
+    if (own) b.web = seen;
+    if (v.user_id) b.user_id = Number(v.user_id);
+    if (seen && v.where === "sub") { const p = mains.find((d) => d.id === Number(v.parent)); b.domain = `${v.sub.trim()}.${p.name}`; b.user_id = p.user_id; }
+    if (seen && v.where === "site") { const d = sites.find((d) => d.id === Number(v.domain_id)); b.domain_id = d.id; b.user_id = d.user_id; }
+    if (seen && v.where === "new") b.domain = v.domain.trim();
+    if (!staff()) delete b.user_id;
+    if (discord && v.token) b.token = v.token;
+    const x = await post("/apps", b);
+    // The application exists from here on, so a failed step must not make a second one.
+    let part = discord ? "/bot" : "";
+    if (zip && zip.file()) try { await send({ id: x.id, cwd: x.cwd, user_id: b.user_id || me }, zip.file(), zip.note); } catch (e) { toast(e.message, true); }
+    if (hub) { part = "/github"; try { await put("/deploys", { app: x.id, repo: v.repo, branch: v.branch, token: v.token, run: true }); } catch (e) { toast(e.message, true); } }
+    else toast(x.domain ? `The application will open at ${x.domain}` : "Application created");
+    go(`app/${x.id}${part}`);
+  };
+  const gets = [
+    !own && ["box", "Installed for you", "The language, the libraries and a first version that works"],
+    own && ["spark", "Found by itself", "Node.js, Python, Bun and Go projects are recognised by their files"],
+    quietly ? ["pulse", "Runs day and night", "It starts again by itself after an error or a restart of the server"] : ["lock", "HTTPS", "Free certificate once the name points here"],
+    ["app", "A live console", "See what the program prints and type lines into it"],
+    ["shield", "A room of its own", "The program only reaches its own folder, not your other websites or other customers"],
+  ].filter(Boolean);
+  return [back("#/apps/new", "New application"), h("div", { class: "head" }, h("div", { class: "row" }, tile(kind, lang), h("div", null, h("h1", null, t(title)), h("p", null, t(ABOUT[kind]))))),
+    h("div", { class: "addgrid" }, formPanel("Settings", fields, submit, hub ? "Create and deploy" : own ? "Create application" : "Create and install", zip && zip.box),
+      h("div", { class: "pile" }, discord && panel("Where to get the token", tokenSteps()),
+        panel("What you get", h("ul", { class: "gets" }, gets.map(([ic, k, txt]) => h("li", null, h("span", { class: "gi" }, icon(ic)), h("div", null, h("b", null, t(k)), h("span", { class: "muted small" }, t(txt)))))))))];
+}
 
 /** Languages on the software page of the administrator. */
 export function languages(list, used, after) {

@@ -225,7 +225,7 @@ pub async fn download(State(app): State<S>, ctx: Ctx, Query(q): Query<Value>) ->
 pub async fn upload(State(app): State<S>, ctx: Ctx, Query(q): Query<Value>, mut m: Multipart) -> R {
     let h = home(&app, &ctx, &q)?;
     let dir = os::by(h.uid, || paths::existing(&h.root, &q.s("path")))?;
-    let mut n = 0;
+    let (mut n, mut new) = (0, vec![]);
     while let Some(f) = m.next_field().await.map_err(|_| bad("The upload was interrupted"))? {
         if f.file_name().is_none() {
             continue;
@@ -247,10 +247,12 @@ pub async fn upload(State(app): State<S>, ctx: Ctx, Query(q): Query<Value>, mut 
         }
         r?;
         app.add_usage(h.uid, size);
+        new.push(format!("{}/{name}", paths::rel(&h.root, &dir)).trim_start_matches('/').to_string());
         n += 1;
     }
+    let found = crate::services::scan::look_at(&app, h.uid, new).await;
     ctx.log(&app, "files.upload", format!("{}:/{} ({n} files)", h.name, q.s("path")));
-    Ok(Json(json!({"files": n})))
+    Ok(Json(json!({"files": n, "found": found})))
 }
 
 fn sub(b: &Value, name: &str) -> String {
@@ -268,6 +270,7 @@ pub async fn action(State(app): State<S>, ctx: Ctx, Path(op): Path<String>, Json
     let h = home(&app, &ctx, &b)?;
     let root = h.root.clone();
     let room = app.room(h.uid);
+    if !matches!(op.as_str(), "delete" | "purge" | "create" | "chmod") { crate::services::scan::mark(h.uid) }
     match op.as_str() {
         "save" => {
             let _as = os::act(h.uid);

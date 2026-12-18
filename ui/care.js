@@ -2,6 +2,7 @@
 import { state, h, t, icon, get, post, upload, put, del, size, count, when, siteUrl, toast, act, btn, quiet, tag, dialog, confirmDo, formPanel, table, listPanel, panel, head, staff, page, every, go, refresh, openEditor } from "./core.js";
 import { lineChart, choice } from "./dash.js";
 import { KIND } from "./shell.js";
+import { incidents, parts, cleanFile } from "./protect.js";
 
 const link = (href, text, cls) => h("a", { href, class: cls }, text);
 
@@ -114,7 +115,8 @@ export async function browseBackup(b) {
 }
 
 // ---- Security check ----
-page("security", async () => {
+page("security", async (part) => {
+  if (part !== "files") return incidents();
   const x = await get("/scans"), busy = x.accounts.some((a) => ["running", "waiting"].includes(a.status)), many = staff(), admin = state.me.user.role === "admin";
   if (busy) every(2500, () => document.querySelector("dialog[open]") || refresh());
   const open = x.hits.filter((i) => !i.safe), safe = x.hits.filter((i) => i.safe), last = Math.max(0, ...x.accounts.map((a) => a.at)), files = x.accounts.reduce((n, a) => n + a.files, 0);
@@ -127,11 +129,12 @@ page("security", async () => {
     { label: "Changed", cell: (i) => h("span", { class: "nowrap" }, when(i.changed)) }, { label: "Size", num: 1, cell: (i) => size(i.size) },
     { acts: 1, cell: (i) => [h("a", { class: "btn quiet", href: `#/files/${i.user_id}/${encodeURIComponent(folder(i.path))}`, title: t("Show in folder"), "aria-label": t("Show in folder") }, icon("folder")),
       done ? btn("Report again", () => act(() => post(`/scans/${i.id}/unsafe`), "The file is reported again", refresh), { class: "quiet" }) : btn("It is safe", async () => { if (await dialog({ title: "Is this file safe?", text: `${i.path} is no longer reported until it changes.`, label: "It is safe", submit: () => post(`/scans/${i.id}/safe`) })) refresh(); }, { class: "quiet" }),
+      !done && /\.(php|phtml|inc)$/i.test(i.path) && btn("Clean", async () => { if (await cleanFile(i)) { toast("File cleaned"); refresh(); } }, { class: "quiet" }),
       !done && btn("Quarantine", async () => { if (await confirmDo("Put this file in quarantine?", `${i.path} is taken out of the website and kept where nothing can run it. You can put it back later.`, "Quarantine", () => post(`/scans/${i.id}/quarantine`), "The file is in quarantine")) refresh(); }, { class: "danger", icon: "lock" })] }];
   const sealAll = async () => { if (await confirmDo(bad === 1 ? "Put 1 dangerous file in quarantine?" : `Put ${bad} dangerous files in quarantine?`, "They are taken out of the websites and kept where nothing can run them. Suspicious files stay for you to judge.", "Quarantine all", () => post("/scans/quarantine"), "Dangerous files are in quarantine")) refresh(); };
   const held = x.quarantine || [];
   const news = x.accounts.filter((a) => a.changed?.total && !a.changed.first);
-  return [head("Security check", "Looks for foreign code in PHP files and shows which programs were changed.", btn(busy ? "Checking" : "Check now", start, { class: "main", icon: "bug", disabled: busy })),
+  return [head("File check", "Looks for foreign code in PHP files and shows which programs were changed.", btn(busy ? "Checking" : "Check now", start, { class: "main", icon: "bug", disabled: busy })), parts("files", open.length),
     h("section", { class: "panel checkup" }, h("div", { class: "check-top " + (busy ? "wait" : open.length ? (bad ? "bad" : "warn") : last ? "good" : "") }, h("span", { class: "orb" }, icon(busy ? "pulse" : open.length ? "bug" : last ? "check" : "shield")),
       h("div", null, h("h2", null, t(busy ? "Checking all files" : !last ? "Not checked yet" : open.length ? (open.length === 1 ? "1 suspicious file" : `${open.length} suspicious files`) : "No suspicious files")),
         h("p", { class: "muted" }, t(last ? `${count(files)} files checked, last ${when(last)}` : "Press Check now to look through all files."))),
@@ -140,8 +143,8 @@ page("security", async () => {
     held.length > 0 && listPanel("Quarantine", held, [
       { label: "File", cell: (q) => h("div", null, h("span", { class: "name" }, q.path.split("/").pop()), h("div", { class: "small muted" }, folder(q.path))) },
       ...(many ? [{ label: "Account", cell: (q) => q.owner }] : []),
-      { label: "Why", cell: (q) => h("span", { class: "small" }, t(q.reason)) }, { label: "Since", cell: (q) => h("span", { class: "nowrap" }, when(q.at)) }, { label: "Size", num: 1, cell: (q) => size(q.size) },
-      { acts: 1, cell: (q) => [btn("Put back", async () => { if (await confirmDo("Put this file back?", `${q.path} returns to the website and runs again. Only do this when you are sure it is harmless.`, "Put back", () => post(`/quarantine/${q.id}/restore`), "The file is back")) refresh(); }, { class: "quiet" }),
+      { label: "Why", cell: (q) => h("div", { class: "small" }, t(q.reason), !!q.cleaned && h("div", null, tag("Original of a cleaned file"))) }, { label: "Since", cell: (q) => h("span", { class: "nowrap" }, when(q.at)) }, { label: "Size", num: 1, cell: (q) => size(q.size) },
+      { acts: 1, cell: (q) => [btn("Put back", async () => { if (await confirmDo("Put this file back?", q.cleaned ? `The cleaned file ${q.path} is replaced by its original, with the foreign code in it. Only do this when cleaning broke your website.` : `${q.path} returns to the website and runs again. Only do this when you are sure it is harmless.`, "Put back", () => post(`/quarantine/${q.id}/restore`), "The file is back")) refresh(); }, { class: "quiet" }),
         btn("Delete for good", async () => { if (await confirmDo("Delete this file for good?", `${q.path} cannot be brought back afterwards.`, "Delete for good", () => post(`/quarantine/${q.id}/delete`), "File deleted")) refresh(); }, { class: "danger" })] }],
       { title: "", text: "" }, { find: (q) => q.path + q.owner }),
     last > 0 && panel("Changed programs since the check before", news.length ? h("div", { class: "changes" }, news.map((a) => h("details", { open: news.length === 1 }, h("summary", null, many && h("b", null, a.owner), h("span", { class: "muted" }, t(a.changed.total === 1 ? "1 file" : `${count(a.changed.total)} files`))),

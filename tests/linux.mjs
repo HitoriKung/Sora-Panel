@@ -63,10 +63,10 @@ check("it can neither leave its limits nor touch the system", ["stays", "own", "
 check("nothing of the panel is in its environment", !/INVOCATION|NOTIFY|JOURNAL/.test(r.last_output) && r.last_output.includes(`HOME=${a.home}`), r);
 
 // ---------- Links ----------
-r = await sh(a, `cd ${a.www}; ln -s /etc/shadow s.txt; ln -s ${DATA}/secret.key k.txt; ln -s ${b.home}/private.txt p.txt; ln -s ${b.home} other; ln -s /etc etc; ln -s /etc/passwd w.txt; mkdir pack; ln -s ${b.home}/private.txt pack/p.txt; ln -s ${DATA}/panel.db pack/d.txt; echo in > pack/in.txt; ls`);
-for (const f of ["s.txt", "k.txt", "p.txt", "w.txt", "other/private.txt", "etc/shadow", "etc/passwd"]) {
+r = await sh(a, `cd ${a.www}; ln -s /etc/shadow s.txt; ln -s ${DATA}/secret.key k.txt; ln -s ${b.home}/private.txt p.txt; ln -s ${b.home} other; ln -s /etc etc; ln -s /etc conf; ln -s /etc/passwd w.txt; mkdir pack; ln -s ${b.home}/private.txt pack/p.txt; ln -s ${DATA}/panel.db pack/d.txt; echo in > pack/in.txt; ls`);
+for (const f of ["s.txt", "k.txt", "p.txt", "w.txt", "other/private.txt", "conf/hostname", "conf/fstab", "etc/shadow", "etc/passwd"]) {
   const x = await site(a.host, "/" + f), y = await a.api("GET", `/files/read?path=${encodeURIComponent(`${a.www}/${f}`)}`), z = await a.api("GET", `/files/download?path=${encodeURIComponent(`${a.www}/${f}`)}`);
-  check(`a link out of the home gives nothing: ${f}`, x.status === 404 && y.http >= 400 && z.http >= 400, [x, y, z]);
+  check(`a link out of the home gives nothing: ${f}`, (x.status === 404 || (f.startsWith("etc/") && x.status === 403)) && y.http >= 400 && z.http >= 400, [x, y, z]);
 }
 for (const [p, n] of [["other", "x.txt"], ["etc", "cron.d"], ["etc", "x"]]) check(`nothing is written through ${p}`, (await save(a, `${a.www}/${p}/${n}`, "hacked")).http >= 400 && !existsSync(`/etc/x`) && !existsSync(`${b.home}/x.txt`));
 { const f = new FormData(); f.append("file", new Blob(["* * * * * root id\n"]), "evil"); check("no upload through a link", (await a.api("POST", `/files/upload?path=${encodeURIComponent(`${a.www}/etc`)}`, f).catch(() => ({ http: 400 }))).http >= 400 && !existsSync("/etc/evil")); }

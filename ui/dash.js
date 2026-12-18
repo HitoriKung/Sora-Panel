@@ -121,7 +121,7 @@ function problems(x, extra) {
     x.failed_tasks > 0 && ["bad", "clock", x.failed_tasks === 1 ? "1 scheduled task failed" : `${x.failed_tasks} scheduled tasks failed`, "#/tasks"],
     x.failed_backups > 0 && ["bad", "box", x.failed_backups === 1 ? "1 backup failed in the last 7 days" : `${x.failed_backups} backups failed in the last 7 days`, "#/backups"],
     !x.backup && ["warn", "box", "There is no backup yet", "#/backups"],
-    x.threats > 0 && ["bad", "bug", x.threats === 1 ? "1 suspicious file" : `${x.threats} suspicious files`, "#/security"],
+    x.threats > 0 && ["bad", "bug", x.threats === 1 ? "1 suspicious file" : `${x.threats} suspicious files`, "#/security/files"],
     x.suspended > 0 && ["warn", "users", x.suspended === 1 ? "1 account is suspended" : `${x.suspended} accounts are suspended`, "#/accounts"],
     state.me.tickets > 0 && ["warn", "ticket", state.me.tickets === 1 ? "1 unread ticket" : `${state.me.tickets} unread tickets`, "#/tickets"]].filter(Boolean);
 }
@@ -133,7 +133,7 @@ const meter = (value, label, sub, href) => { const v = Math.max(0, Math.min(100,
 /** What needs a look first, then what was checked and is fine. */
 const wTodo = (list, x) => {
   const fine = [x.backup && ["good", "box", `Last backup ${when(x.backup.created_at)}`, "#/backups"], !x.failed_tasks && ["good", "clock", "Scheduled tasks run without errors", "#/tasks"],
-    !x.threats && ["good", "bug", "No suspicious files", "#/security"], !x.no_https && ["good", "lock", "Every website uses HTTPS", "#/sites"], !x.failed_backups && x.backup && ["good", "check", "No failed backups in the last 7 days", "#/backups"]].filter(Boolean);
+    !x.threats && ["good", "bug", "No suspicious files", "#/security/files"], !x.no_https && ["good", "lock", "Every website uses HTTPS", "#/sites"], !x.failed_backups && x.backup && ["good", "check", "No failed backups in the last 7 days", "#/backups"]].filter(Boolean);
   const all = [...list, ...fine].slice(0, Math.max(list.length, 5));
   return widget("w4", list.length ? "Needs attention" : "Everything is fine", list.length ? "warn" : "check", list.length ? 40 : 150, wlist(all.map(([k, ic, text, href]) => [href, h("span", { class: "flag " + k }, icon(ic)), t(text), null, icon("right")]), ""), list.length > 0 && h("b", { class: "badge" }, list.length));
 };

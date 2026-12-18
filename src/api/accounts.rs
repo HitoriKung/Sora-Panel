@@ -46,7 +46,8 @@ fn api_value(app: &S, ctx: &Ctx, b: &Value, now: bool) -> Result<bool, E> {
     Ok(want)
 }
 
-pub async fn create(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
+pub async fn create(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R { Ok(Json(json!({"id": make(&app, &ctx, &b)?}))) }
+pub fn make(app: &S, ctx: &Ctx, b: &Value) -> Result<i64, E> {
     ctx.staff()?;
     let name = b.s("username").to_lowercase();
     auth::valid_username(&name)?;
@@ -69,18 +70,18 @@ pub async fn create(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     } else {
         ("user".to_string(), ctx.id)
     };
-    room_for_customer(&app, boss)?;
-    let plan = plan_for(&app, &ctx, b.i("plan_id"), &role, boss)?;
+    room_for_customer(app, boss)?;
+    let plan = plan_for(app, ctx, b.i("plan_id"), &role, boss)?;
     if app.db.int("SELECT COUNT(*) FROM users WHERE username=?", [&name])? > 0 || app.cfg.home(&name).exists() {
         return Err(bad("This username is already taken"));
     }
     let id = app.db.insert(
         "INSERT INTO users(username,name,email,password,role,parent_id,plan_id,must_change,api_access) VALUES(?,?,?,?,?,?,?,?,?)",
-        params![name, b.s("name"), b.s("email"), secret::hash_password(pass), role, boss, plan, b.b("must_change"), api_value(&app, &ctx, &b, role == "admin")?],
+        params![name, b.s("name"), b.s("email"), secret::hash_password(pass), role, boss, plan, b.b("must_change"), api_value(app, ctx, b, role == "admin")?],
     )?;
-    crate::os::home(&app, id, &name)?;
-    ctx.log(&app, "user.create", format!("{name} ({role})"));
-    Ok(Json(json!({"id": id})))
+    crate::os::home(app, id, &name)?;
+    ctx.log(app, "user.create", format!("{name} ({role})"));
+    Ok(id)
 }
 fn room_for_customer(app: &S, boss: i64) -> Result<(), E> {
     let r = app.db.row("SELECT u.role,p.max_users,(SELECT COUNT(*) FROM users c WHERE c.parent_id=u.id) AS n FROM users u LEFT JOIN plans p ON p.id=u.plan_id WHERE u.id=?", [boss])?.ok_or_else(|| not_found("Account not found"))?;

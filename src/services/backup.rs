@@ -9,13 +9,13 @@ pub fn dir(app: &S, username: &str) -> PathBuf {
 }
 
 /// Marks an account as busy so a backup and a restore never overlap.
-struct Busy<'a>(&'a S, i64);
+pub struct Busy<'a>(&'a S, i64);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.0.busy_users.lock().unwrap().remove(&self.1);
     }
 }
-fn busy(app: &S, uid: i64) -> Result<Busy<'_>, E> {
+pub fn busy(app: &S, uid: i64) -> Result<Busy<'_>, E> {
     if !app.busy_users.lock().unwrap().insert(uid) {
         return Err(bad("A backup or restore is already running for this account"));
     }

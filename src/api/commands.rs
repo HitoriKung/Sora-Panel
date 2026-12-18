@@ -10,13 +10,13 @@ pub async fn get(State(app): State<S>, ctx: Ctx, Query(q): Query<Value>) -> R {
 pub async fn start(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     let (x, mut place) = if b.i("app") > 0 {
         let a = ctx.own(&app, "apps", b.i("app"))?;
-        let p = commands::Place { cwd: a.s("cwd"), php: String::new(), runtime: a.s("runtime"), env: a.s("env") };
+        let p = commands::Place { cwd: a.s("cwd"), php: String::new(), runtime: a.s("runtime"), env: a.s("env"), room: crate::services::apps::room(&a) };
         (a, p)
     } else {
         let d = ctx.own(&app, "domains", b.i("domain"))?;
         if d["kind"] == "alias" { return Err(bad("An alias follows the settings of its main domain")) }
         if app.job_running(&laravel::job(&d)) { return Err(bad("A command is still running for this website")) }
-        let p = commands::Place { cwd: laravel::project(&app, &d).unwrap_or(d.s("docroot")), php: d.s("php_version"), runtime: String::new(), env: String::new() };
+        let p = commands::Place { cwd: laravel::project(&app, &d).unwrap_or(d.s("docroot")), php: d.s("php_version"), runtime: String::new(), env: String::new(), room: String::new() };
         (d, p)
     };
     let (uid, owner) = (x.i("user_id"), x.s("owner"));

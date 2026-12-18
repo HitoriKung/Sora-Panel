@@ -14,6 +14,7 @@ pub struct Apps(Mutex<HashMap<i64, Running>>, Mutex<HashMap<i64, Sample>>);
 /// When the processor time was read, how much it was, and the share in percent worked out from it.
 type Sample = (Instant, u64, f64);
 struct Running {
+    owner: i64,
     task: tokio::task::JoinHandle<()>,
     state: Arc<Mutex<(String, u32)>>,
     input: Input,
@@ -61,7 +62,18 @@ pub fn log_file(app: &S, id: i64) -> PathBuf {
     app.cfg.logs().join("apps").join(format!("{id}.log"))
 }
 
-pub fn build(app: &S, uid: i64, username: &str, cwd: &str, cmd: &str, env: &str, runtime: &str) -> anyhow::Result<tokio::process::Command> {
+/// The folder an application may not leave, empty when it may use all files of its account.
+pub fn room(a: &Value) -> String {
+    let cwd = a.s("cwd");
+    if a.b("open") || cwd.is_empty() { return String::new() }
+    let parts: Vec<&str> = cwd.split('/').collect();
+    if parts[0] == "apps" && parts.len() > 2 { parts[..2].join("/") } else { cwd }
+}
+/// Where a program in its own folder keeps what normally belongs into the home of a user.
+pub const ASIDE: &str = ".sora";
+
+#[allow(clippy::too_many_arguments)]
+pub fn build(app: &S, uid: i64, username: &str, cwd: &str, cmd: &str, env: &str, runtime: &str, room: &str) -> anyhow::Result<tokio::process::Command> {
     let _as = os::act(uid);
     let home = app.cfg.home(username);
     let dir = paths::existing(&home, cwd).map_err(|e| anyhow::anyhow!(e.message()))?;
@@ -73,11 +85,15 @@ pub fn build(app: &S, uid: i64, username: &str, cwd: &str, cmd: &str, env: &str,
     let path = if cfg!(windows) { std::env::var("PATH").unwrap_or_default() } else { super::runtimes::path(app, runtime) };
     c.env("PATH", if bin.is_dir() && cfg!(unix) { format!("{}:{path}", bin.display()) } else { path });
     for (k, v) in [("npm_config_update_notifier", "false"), ("npm_config_fund", "false"), ("npm_config_audit", "false"), ("NEXT_TELEMETRY_DISABLED", "1"), ("PIP_DISABLE_PIP_VERSION_CHECK", "1"), ("PYTHONUNBUFFERED", "1")] { c.env(k, v); }
-    let tmp = home.join("tmp");
+    let own = if room.is_empty() { home.clone() } else { paths::existing(&home, room).map_err(|e| anyhow::anyhow!(e.message()))? };
+    anyhow::ensure!(dir.starts_with(&own.canonicalize()?), "the folder is outside of this application");
+    let (live, tmp) = if room.is_empty() { (home.clone(), home.join("tmp")) } else { (own.join(ASIDE).join("home"), own.join(ASIDE).join("tmp")) };
+    std::fs::create_dir_all(&live)?;
     std::fs::create_dir_all(&tmp)?;
     c.env("TEMP", &tmp).env("TMP", &tmp);
-    if cfg!(windows) { c.env("USERPROFILE", &home); } else { c.env("TMPDIR", &tmp).env("HOME", &home).env("USER", username).env("LOGNAME", username); }
+    if cfg!(windows) { c.env("USERPROFILE", &home); } else { c.env("TMPDIR", &tmp).env("HOME", &live).env("USER", username).env("LOGNAME", username); }
     os::run_as(&mut c, uid);
+    crate::jail::shut(app, &mut c, crate::jail::Room { own: vec![own], look: vec![app.cfg.runtime()] })?;
     for (k, v) in env.lines().filter_map(|l| l.split_once('=')) {
         if !k.trim().is_empty() {
             c.env(k.trim(), v.trim());
@@ -91,8 +107,9 @@ pub fn start(app: &S, id: i64) {
     stop(app, id);
     let state = Arc::new(Mutex::new(("starting".to_string(), 0u32)));
     let input = Input::default();
+    let owner = app.db.int("SELECT COALESCE((SELECT user_id FROM apps WHERE id=?),0)", [id]).unwrap_or(0);
     let task = tokio::spawn(supervise(app.clone(), id, state.clone(), input.clone()));
-    app.apps.0.lock().unwrap().insert(id, Running { task, state, input });
+    app.apps.0.lock().unwrap().insert(id, Running { owner, task, state, input });
 }
 
 type Shown = Mutex<(String, u32)>;
@@ -126,7 +143,8 @@ async fn supervise(app: S, id: i64, st: Arc<Shown>, input: Input) {
         show(format!("{msg}, retrying"));
         if began.elapsed().as_secs() > 60 { wait = 1 }
         tokio::time::sleep(Duration::from_secs(wait)).await;
-        wait = (wait * 2).min(60);
+        // Services such as Discord lock out a bot that signs in too often.
+        wait = (wait * 2).min(if r.b("web") { 60 } else { 300 });
     }
 }
 
@@ -134,7 +152,7 @@ async fn supervise(app: S, id: i64, st: Arc<Shown>, input: Input) {
 fn program(app: &S, r: &Value, cmd: &str, log: &Path) -> anyhow::Result<tokio::process::Command> {
     let port = r.s("port");
     let f = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-    let mut c = build(app, r.i("user_id"), &r.s("username"), &r.s("cwd"), &cmd.replace("$PORT", &port), &r.s("env"), &r.s("runtime"))?;
+    let mut c = build(app, r.i("user_id"), &r.s("username"), &r.s("cwd"), &cmd.replace("$PORT", &port), &r.s("env"), &r.s("runtime"), &room(r))?;
     c.env("PORT", port).env("HOST", "127.0.0.1");
     c.stdout(f.try_clone()?).stderr(f);
     super::limits::prepare_app(app, r, &mut c)?;
@@ -157,7 +175,13 @@ async fn setup(app: &S, r: &Value, log: &Path, st: &Shown) -> anyhow::Result<()>
         *st.lock().unwrap() = ("installing".into(), child.id().unwrap_or(0));
         let Ok(s) = tokio::time::timeout(Duration::from_secs(1800), child.wait()).await else { anyhow::bail!("{line} took more than 30 minutes") };
         let s = s?;
+        super::limits::end_app(app, r.i("user_id"), r.i("id"));
         anyhow::ensure!(s.success(), "{line} ({s})");
+    }
+    // Downloads that only speed up the next installation would count towards the disk space.
+    let (room, home) = (room(r), app.cfg.home(&r.s("username")));
+    if !room.is_empty() {
+        let _ = os::work(r.i("user_id"), move || if let Ok(p) = paths::existing(&home.join(&room), &format!("{ASIDE}/home")) { for d in [".npm", ".cache", ".bun/install/cache"] { let _ = std::fs::remove_dir_all(p.join(d)); } }).await;
     }
     Ok(())
 }
@@ -174,6 +198,8 @@ async fn run(app: &S, r: &Value, log: &Path, st: &Shown, input: &Input) -> anyho
     *st.lock().unwrap() = ("running".into(), child.id().unwrap_or(0));
     let s = child.wait().await;
     *input.lock().await = None;
+    // Nothing stays behind, also not what moved itself to the background.
+    super::limits::end_app(app, r.i("user_id"), r.i("id"));
     Ok(s?)
 }
 
@@ -219,7 +245,8 @@ pub fn trim_logs(app: &S) {
 /// Aborting the task drops the child, which kills it.
 pub fn stop(app: &S, id: i64) {
     if let Some(r) = app.apps.0.lock().unwrap().remove(&id) {
-        r.task.abort()
+        r.task.abort();
+        super::limits::end_app(app, r.owner, id);
     }
 }
 pub fn status(app: &S, id: i64) -> (String, u32) {

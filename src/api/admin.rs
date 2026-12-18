@@ -196,11 +196,14 @@ pub async fn guard(State(app): State<S>, ctx: Ctx) -> R {
     ctx.admin()?;
     Ok(Json(services::guard::status(&app)))
 }
+/// Keep what has just been chosen.
 pub async fn set_guard(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.admin()?;
     ctx.in_person()?;
     if !(20..=5000).contains(&b.i("conns")) || !(10..=5000).contains(&b.i("rate")) { return Err(bad("Connections are between 20 and 5000, requests per second between 10 and 5000")) }
     for (k, v) in [("guard", if b.b("on") { "on".to_string() } else { "off".into() }), ("guard_conns", b.i("conns").to_string()), ("guard_rate", b.i("rate").to_string())] { app.db.set_setting(k, &v)?; }
+    if b.has("known") { app.db.set_setting("guard_known", if b.b("known") { "1" } else { "0" })?; }
+    if b.has("ssh") { app.db.set_setting("guard_ssh", if b.b("ssh") { "1" } else { "0" })?; }
     app.guard.reload(&app);
     #[cfg(unix)]
     services::guard::kernel::send(&app, services::guard::kernel::Order::Reload);
@@ -264,10 +267,15 @@ pub async fn upkeep(app: S) {
         }
         services::schedule::tick(&app);
         services::scan::tick(&app);
+        services::scan::fresh(&app);
+        services::shield::flush(&app);
+        if n % 10 == 8 { services::lists::tick(&app); }
+        if n % 20 == 1 { super::moves::tick(&app); }
         if n % 10 == 3 { services::quota::check(&app); }
         if n % 10 == 5 { services::apps::trim_logs(&app); }
         // Attacks write many lines. The newest 300000 stay.
         if n % 100 == 7 {
+            services::shield::tidy(&app);
             let _ = app.db.exec("DELETE FROM audit WHERE id<(SELECT MAX(id) FROM audit)-300000", []);
             let _ = app.db.exec("DELETE FROM logins WHERE at<? OR (ok=0 AND id<(SELECT MAX(id) FROM logins)-100000)", [chrono::Utc::now().timestamp() - 180 * 86400]);
         }

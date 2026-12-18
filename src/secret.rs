@@ -18,7 +18,21 @@ pub fn hash_password(p: &str) -> String {
     Argon2::default().hash_password(p.as_bytes(), &salt).expect("argon2").to_string()
 }
 pub fn verify_password(p: &str, hash: &str) -> bool {
+    if foreign(hash) { return pwhash::unix::verify(p, hash) }
     PasswordHash::new(hash).map(|h| Argon2::default().verify_password(p.as_bytes(), &h).is_ok()).unwrap_or(false)
+}
+/// A password scrambled by another system (crypt with SHA-512, SHA-256, bcrypt or MD5) that may be used
+/// here. One that asks for endless work is refused, it would keep the server busy at every sign-in.
+pub fn foreign(hash: &str) -> bool {
+    if hash.len() > 200 || !hash.is_ascii() { return false }
+    let p: Vec<&str> = hash.split('$').collect();
+    match p.as_slice() {
+        ["", "1", _, h] => h.len() == 22,
+        ["", "5" | "6", _, h] => h.len() > 40,
+        ["", "5" | "6", r, _, h] => h.len() > 40 && r.strip_prefix("rounds=").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n <= 200_000),
+        ["", "2a" | "2b" | "2y", c, h] => h.len() == 53 && c.parse::<u32>().is_ok_and(|c| (4..=12).contains(&c)),
+        _ => false,
+    }
 }
 pub async fn verify_async(p: String, hash: String) -> bool {
     // Each check takes 19 MB and real work on purpose. A few at a time, or guessing would be a flood too.

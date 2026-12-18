@@ -122,7 +122,7 @@ async fn serve(app: S, req: Request<Incoming>, peer: SocketAddr, secure: bool) -
         let site = web::Site {
             id: web::PMA_ID, owner: 0, name: "phpMyAdmin".into(), home: root.clone(), docroot: root.clone(), mode: "php".into(), php_version: String::new(),
             php_settings: json!({"memory_limit": "512M", "upload_max_filesize": "256M", "post_max_size": "256M", "max_execution_time": "300", "max_input_vars": "10000"}),
-            app_port: None, redirect_url: String::new(), force_https: false, rewrite: false, listing: false, suspended: false, closed: None, redirects: vec![], protected: vec![], errors: None, hotlink: None,
+            app_port: None, redirect_url: String::new(), force_https: false, rewrite: false, listing: false, suspended: false, closed: None, redirects: vec![], protected: vec![], errors: None, hotlink: None, shield: Default::default(),
         };
         let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).map(|h| h.to_string()).or_else(|| req.uri().authority().map(|a| a.to_string())).unwrap_or_default();
         let host = web::host_only(&host);

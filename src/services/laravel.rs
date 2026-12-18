@@ -39,7 +39,7 @@ async fn phar(app: &S, f: PathBuf, url: &str, sums: &str, digest: fn(&[u8]) -> S
     std::fs::write(&tmp, &data)?;
     std::fs::rename(&tmp, &f)?;
     #[cfg(unix)]
-    { os::publish(dir)?; os::publish(&app.cfg.runtime()).ok(); }
+    os::publish(dir)?;
     Ok(f)
 }
 
@@ -194,7 +194,7 @@ pub async fn run(app: &S, user: &Value, version: &str, cwd: &Path, args: &[Strin
 pub async fn finish(app: &S, uid: i64, mut c: tokio::process::Command, log: &Path, label: &str) -> anyhow::Result<()> {
     let f = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
     c.stdout(f.try_clone()?).stderr(f).stdin(std::process::Stdio::null());
-    super::limits::prepare(app, uid, &mut c)?;
+    let _cell = super::limits::cell(app, uid, &mut c)?;
     let mut child = c.spawn()?;
     let _all = os::Group::of(&child);
     super::limits::hold(app, uid, &child)?;
@@ -252,6 +252,8 @@ pub fn command(app: &S, user: &Value, version: &str, cwd: &Path, args: &[String]
         if let Some(d) = ini.parent() { c.env("PHP_INI_SCAN_DIR", d.join("conf.d")); }
     }
     os::run_as(&mut c, uid);
+    let logs = app.cfg.logs().join(&key);
+    crate::jail::shut(app, &mut c, crate::jail::Room { own: vec![home.clone(), logs], look: vec![app.cfg.runtime(), ini.parent().map(PathBuf::from).unwrap_or_default()] })?;
     c.arg("-c").arg(&ini).args(args).current_dir(cwd);
     Ok(c)
 }

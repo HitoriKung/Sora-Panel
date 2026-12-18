@@ -202,34 +202,6 @@ page("ftp", async () => {
     { title: "No FTP accounts yet", text: "Create one to upload files with a program such as FileZilla." }, { find: (f) => f.username })];
 });
 
-// ---- Scheduled tasks ----
-const PRESETS = [["*/5 * * * *", "Every 5 minutes"], ["*/15 * * * *", "Every 15 minutes"], ["0 * * * *", "Every hour"], ["0 3 * * *", "Every day at 03:00"], ["0 3 * * 0", "Every Sunday at 03:00"], ["0 3 1 * *", "First day of the month at 03:00"]];
-const KIND = { php: "PHP script", url: "Open a page", backup: "Backup", command: "Command" };
-page("tasks", async () => {
-  const rows = await get("/cron");
-  if (rows.some((r) => r.last_status === "running")) every(2500, refresh);
-  const edit = async (j) => {
-    const owner = j ? [] : await ownerField(), preset = j && !PRESETS.some((p) => p[0] === j.schedule) ? "custom" : j?.schedule || "0 3 * * *";
-    const r = await dialog({ title: j ? "Edit task" : "Add task", label: j ? "Save" : "Add task", fields: [...owner, { name: "name", label: "Name", value: j?.name, required: true },
-      { name: "kind", label: "What to do", type: "select", value: j?.kind, options: [["php", "Run a PHP script"], ["url", "Open a page of my website"], ["backup", "Back up the account"], ...(state.me.apps_allowed || j?.kind === "command" ? [["command", "Run a command"]] : [])] },
-      { name: "command", label: "Script, address or command", value: j?.command, required: true, placeholder: "domains/example.com/public_html/cron.php", show: (v) => v.kind !== "backup" },
-      { name: "php_version", label: "PHP version", type: "select", value: j?.php_version || "", options: phpOptions(), show: (v) => v.kind === "php" },
-      { name: "preset", label: "When", type: "select", value: preset, options: [...PRESETS, ["custom", "Custom schedule"]], hint: "Times use the clock of the server." },
-      { name: "schedule", label: "Cron expression", value: j?.schedule || "0 3 * * *", hint: "Minute, hour, day, month, weekday", show: (v) => v.preset === "custom" }],
-      submit: ({ preset: p, ...v }) => { const b = { ...v, schedule: p === "custom" ? v.schedule : p }; return j ? put(`/cron/${j.id}`, b) : post("/cron", b); } });
-    if (r) { toast("Task saved"); refresh(); }
-  };
-  const st = { ok: ["Succeeded", "good"], failed: ["Failed", "bad"], running: ["Running", ""], interrupted: ["Interrupted", "warn"] };
-  return [head("Scheduled tasks", null, btn("Add task", () => edit(), { class: "main", icon: "plus" })),
-    listPanel("All tasks", rows, [
-      { label: "Task", cell: (j) => h("div", null, h("span", { class: "name" }, j.name), h("div", { class: "small muted", style: "overflow-wrap:anywhere" }, t(KIND[j.kind]) + (j.command ? `: ${j.command}` : ""))) }, ...own(),
-      { label: "When", cell: (j) => t(PRESETS.find((p) => p[0] === j.schedule)?.[1]) || h("code", null, j.schedule) },
-      { label: "Last run", cell: (j) => (j.last_status ? h("div", null, h("button", { type: "button", class: "file", onclick: () => dialog({ title: `Output of ${j.name}`, text: when(j.last_run), body: h("pre", { class: "log", style: "max-height:50vh" }, j.last_output || t("No output")) }) }, tag(...st[j.last_status])), h("div", { class: "small muted" }, when(j.last_run))) : h("span", { class: "muted" }, t("Never"))) },
-      { label: "On", cell: (j) => h("input", { type: "checkbox", checked: !!j.enabled, "aria-label": t(`${j.name} is on`), onchange: (e) => act(() => put(`/cron/${j.id}`, { enabled: e.target.checked }), e.target.checked ? "Task turned on" : "Task turned off", refresh) }) },
-      { acts: 1, cell: (j) => [quiet(`Run ${j.name} now`, "play", () => act(() => post(`/cron/${j.id}/run`), "Task started", refresh)), quiet(`Edit ${j.name}`, "edit", () => edit(j)), quiet(`Delete ${j.name}`, "trash", async () => { if (await confirmDo(`Delete ${j.name}?`, "The task will not run again.", "Delete task", () => del(`/cron/${j.id}`), "Task deleted")) refresh(); }, 1)] },
-    ], { title: "No tasks yet", text: "Run a script or a backup on a schedule." }, { find: (j) => j.name + j.owner })];
-});
-
 // ---- Backups ----
 const WEEK = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"], OFTEN = [["6h", "Every 6 hours"], ["12h", "Every 12 hours"], ["day", "Every day"], ["week", "Every week"], ["month", "Every month"]];
 const zoneName = () => { const m = -new Date().getTimezoneOffset(), p = (n) => String(n).padStart(2, "0"); return `UTC${m < 0 ? "-" : "+"}${p(Math.floor(Math.abs(m) / 60))}:${p(Math.abs(m) % 60)}`; };
@@ -270,7 +242,7 @@ page("backups", async () => {
       submit: (v) => post("/backups", { ...v, database: v.kind === "sql" ? v.database : "" }) })) { toast("Backup started"); refresh(); }
   };
   const st = { ready: ["Ready", "good"], running: ["Running", ""], failed: ["Failed", "bad"] };
-  return [head("Backups", "Save all files and databases of an account, or only its databases. Old backups are removed automatically. Mail is not included.", btn("Import .zip", async () => importBackup(await ownerField("Account to import into")), { icon: "up" }), btn("Back up SQL", () => add("sql"), { icon: "db" }), btn("Create backup", () => add("all"), { class: "main", icon: "plus" })),
+  return [head("Backups", "Save all files and databases of an account, or only its databases. Old backups are removed automatically. Mail is not included.", h("a", { class: "btn", href: "#/import" }, icon("down"), t("Move from another panel")), btn("Import .zip", async () => importBackup(await ownerField("Account to import into")), { icon: "up" }), btn("Back up SQL", () => add("sql"), { icon: "db" }), btn("Create backup", () => add("all"), { class: "main", icon: "plus" })),
     autoBackups(plan),
     listPanel("All backups", rows, [
       { label: "Created", cell: (b) => h("span", { class: "name nowrap" }, when(b.created_at)) }, ...own(), { label: "Content", cell: (b) => tag(...(SORT[b.kind] || SORT.all)) }, { label: "Size", num: 1, cell: (b) => (b.size ? size(b.size) : "") }, { label: "Status", cell: (b) => tag(...st[b.status]) }, { label: "Note", cell: (b) => t(b.note) },

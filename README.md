@@ -163,14 +163,16 @@ Open **MCP** in the panel, copy the address (`https://panel.example.com/mcp`) an
 
 | | Tools |
 |---|---|
-| Guide | `how_to_build` gives the AI the steps for Laravel, WordPress, PHP, applications or GitHub |
+| Guide | `how_to_build` gives the AI the steps for Laravel, WordPress, PHP, applications, Discord bots or GitHub. `how_it_works` explains every part of the panel |
 | Laravel | `install_laravel`, `prepare_laravel`, `connect_laravel_database`, `laravel_scheduler`, `laravel_status` |
 | WordPress | `install_wordpress`, `wordpress_status`, and WP-CLI with `run_command` |
 | Commands | `run_command` (artisan, Composer, WP-CLI, npm, node, python and others), `command_status`, `stop_command` |
-| Applications | `create_application`, `setup_application`, `set_application_variables`, `control_application` |
+| Applications | `create_application`, `setup_application`, `change_application`, `connect_application`, `set_application_variables`, `control_application` |
+| Discord | `discord_bot_status`, `design_discord_bot`. The token is always entered by you in the panel |
+| Malware | `scan_files`, `security_report`, `preview_cleaning`, `clean_file`, `quarantine_file`, `security_incidents` |
 | GitHub | `connect_github`, `update_from_github`, `github_status` |
 
-Also files, databases, DNS, HTTPS certificates, scheduled tasks, backups and mail. Commands run as the Linux user of the account with the limits of its plan, without a shell, one at a time, for at most 30 minutes. They need a plan that allows running programs. Composer and WP-CLI are fetched from their makers when they are first used and checked against the published checksums. The options of a command are not written to the activity log, because they may hold passwords.
+Also files, databases, DNS, HTTPS certificates, redirects, protected folders, FTP accounts, scheduled tasks, backups and mail. Commands run as the Linux user of the account with the limits of its plan, without a shell, one at a time, for at most 30 minutes. They need a plan that allows running programs. Composer and WP-CLI are fetched from their makers when they are first used and checked against the published checksums. The options of a command are not written to the activity log, because they may hold passwords.
 
 ## Windows
 
@@ -226,12 +228,17 @@ A plan limits disk, traffic, domains, databases, mailboxes, processor and memory
 
 - **Websites:** PHP (7.4 to the newest release, chosen per website), static files, reverse proxy to an application, redirects, subdomains, aliases, password protected folders, logs, traffic, one-click WordPress
 - **HTTPS:** Let's Encrypt with automatic renewal, your own certificate, or self-signed
-- **Applications:** cards for Node.js, Express, Next.js, Flask, FastAPI, Bun and Go, or your own project as a ZIP file. The panel installs the language and the libraries, connects a domain or subdomain and starts the program. Every application can have its own processor and memory limit, can be reinstalled or started over, and needs no Docker. Every instance has a page of its own with live and past use, a console that shows its output and sends lines to it, variables, domains and settings. The console reaches only the program itself, never a command line of the server. A plan sets who may use them and how many, and a single account can be allowed or refused
+- **Applications:** cards for Node.js, Express, Next.js, Flask, FastAPI, Bun and Go, or your own project as a ZIP file, such as Nuxt. Bots and background programs need no domain. The panel installs the language and the libraries, connects a domain or subdomain and starts the program. Every application can have its own processor and memory limit, can be reinstalled or started over, and needs no Docker. Every instance has a page of its own with live and past use, a console that shows its output and sends lines to it, variables, domains and settings. The console reaches only the program itself, never a command line of the server. A plan sets who may use them and how many, and a single account can be allowed or refused
+- **Discord bots:** a ready bot in Node.js (discord.js) or Python (discord.py). Enter the token, and the panel checks it at Discord, installs the bot and starts it. Slash commands, automatic replies, a welcome message, the status and the invite link are made in the panel without code, and own code can be added at any time
+- **Walls around applications:** on Linux each new application only reaches its own folder, not the other websites of its account, other customers or the panel. This uses Landlock and seccomp of the kernel (5.13 or newer) and holds for everything the program starts. Programs cannot reach the ports of other customers' applications, and nothing of them stays behind when they stop. Applications from before this version keep access to the files of their account until you switch that off in their settings
 - **GitHub:** a website or application follows a branch and updates itself on every push (signed webhook), and can go back to an earlier version. Private repositories need an access token, which is stored encrypted
 - **Check and repair:** finds out why a website does not work (DNS, HTTPS, files, permissions, PHP errors, application), says so in plain words and offers a button for the repair
 - **Maintenance mode:** visitors see a notice, while the owner opens the website with a private link
-- **Security check:** looks for foreign code in PHP files, by hand or every day, and lists programs that were added or changed
-- **Protection:** every visitor address has a share of connections and requests. Floods, slow connections and password guessing are stopped, and whoever keeps trying is blocked for a while in the firewall of Linux (nftables). See **Server > Protection**
+- **Moving in from Plesk or DirectAdmin:** upload a backup file, see what is inside and choose what comes along: websites, databases, mailboxes with their mail, forwarders, DNS, certificates and scheduled tasks. Administrators import whole accounts with their resellers, resellers import customers within their plan, customers import into their own account. See **Backups > Move from another panel**
+- **Request filter:** turns away SQL injection, scripts in addresses, access to files outside of the website, known attacks on WordPress, web shells in uploads and attack tools before they reach a website. It can only record instead, and each website can let single paths through
+- **File check:** looks for foreign code in new files right away and in all files every day. Dangerous files can be put in quarantine, by hand or automatically. Foreign code can be taken out of a PHP file, and the original is kept
+- **Security:** one page with everything that was stopped or found, for a customer's own websites, a reseller's customers or the whole server
+- **Protection:** every visitor address has a share of connections and requests. Floods, slow connections and password guessing are stopped, and whoever keeps trying is blocked for a while in the firewall of Linux (nftables). Networks on the DROP list of Spamhaus are kept out, and password guessing for SSH can be stopped too (off at first). See **Server > Protection**
 - **Announcements** at the top of the panel, with beginning and end, for everybody, customers or resellers
 - **Resource use:** accounts ranked by processor and memory over a day, a week or a month
 - **Overview:** load of the server, traffic, disk space and what needs attention, as graphs and tables, for administrators and customers
@@ -247,6 +254,20 @@ A plan limits disk, traffic, domains, databases, mailboxes, processor and memory
 - **API** for other programs, with tokens that can be read-only. The page **API access** lists the calls with examples
 - **Look:** four layouts (sidebar, icon bar, top menu, icon cards), light and dark, colours, English and Thai, quick search with Ctrl+K. Administrators and resellers choose the look their accounts begin with
 - Two-step sign in, sign-in throttling, activity log, a history of sign ins and failed attempts, signed-in devices that can be signed out one by one, and an email on a sign in from a new device or network
+
+## Moving in from Plesk or DirectAdmin
+
+1. Make a full backup in the old panel, without a password, and download it. DirectAdmin writes `.tar.gz` or `.tar.zst` files, Plesk one `.tar` file.
+2. Open **Backups > Move from another panel** and upload it. Files over 1 GB are better brought by FTP first.
+3. Choose the accounts and websites, and start. The page shows the progress, then a report.
+4. Look at the websites here, then change the nameservers or DNS records at your registrar.
+
+Good to know:
+
+- Account and mailbox passwords keep working when the backup holds them in a usable form. All others get a new password, which the report shows.
+- Database names begin with the name of the account here. Names and folder paths in common settings files such as `wp-config.php` and `.env` are changed to match.
+- Scheduled tasks arrive turned off. FTP accounts, PostgreSQL databases and settings of the old panel are not imported.
+- Uploaded backups are removed after the import, or after three days.
 
 ## Configuration
 
@@ -277,7 +298,7 @@ The page **Server > Protection** shows who is blocked right now and why, and hol
 
 This stops attacks that try to exhaust the server. An attack that fills the whole network line has to be stopped by your hosting company or by a service in front of the server.
 
-The panel does not touch SSH. Sign in with a key and turn passwords off there.
+The panel does not change the settings of SSH. Sign in with a key and turn passwords off there.
 
 ## Google Drive
 
@@ -332,6 +353,10 @@ node tests/phpmyadmin.mjs http://127.0.0.1:8880 YOUR_ADMIN_PASSWORD
 `tests/care.mjs` covers GitHub (with a stand-in), the console, maintenance mode, check and repair, partial restore, the security check, announcements, resource use and default looks.
 
 `tests/security.mjs` attacks a test panel: every API address without signing in, with the wrong role and with the things of another account, then tricks with paths, links and mail, password guessing, floods and slow connections. It needs root.
+
+`tests/bots.mjs` covers programs without a domain, Discord bots with a stand-in for Discord, the walls around applications and scheduled tasks.
+
+`tests/moving.mjs` makes backups as DirectAdmin and Plesk write them and imports them as administrator, reseller and customer. `tests/shield.mjs` covers the request filter, the check of new files, cleaning, incidents and the lists of the firewall. Both run on a fresh test panel on Linux as root.
 
 `tests/linux.mjs` runs as root on a Linux server and checks the separation of accounts, links that lead out of a home, limits and PHP mail().
 

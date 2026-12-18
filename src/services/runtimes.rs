@@ -16,17 +16,23 @@ pub struct Template {
     /// One command per line, run before the first start.
     pub setup: &'static str,
     pub command: &'static str,
+    /// Has visitors. A bot has none, and needs no address.
+    pub web: bool,
 }
 macro_rules! file { ($to:literal, $from:literal) => { ($to, include_str!(concat!("../templates/", $from))) }; }
 const VENV: &str = "python3 -m venv .venv\n.venv/bin/pip install -r requirements.txt";
 pub const TEMPLATES: &[Template] = &[
-    Template { id: "node", lang: "node", files: &[file!("server.js", "node/server.js"), file!("package.json", "node/package.json")], setup: "npm install", command: "node server.js" },
-    Template { id: "express", lang: "node", files: &[file!("server.js", "express/server.js"), file!("package.json", "express/package.json"), file!("public/index.html", "express/index.html")], setup: "npm install", command: "node server.js" },
-    Template { id: "next", lang: "node", files: &[file!("package.json", "next/package.json"), file!("app/layout.js", "next/app/layout.js"), file!("app/page.js", "next/app/page.js")], setup: "npm install\nnpm run build", command: "npm start" },
-    Template { id: "flask", lang: "python", files: &[file!("app.py", "flask/app.py"), file!("gunicorn.conf.py", "flask/gunicorn.conf.py"), file!("requirements.txt", "flask/requirements.txt")], setup: VENV, command: ".venv/bin/gunicorn app:app" },
-    Template { id: "fastapi", lang: "python", files: &[file!("main.py", "fastapi/main.py"), file!("requirements.txt", "fastapi/requirements.txt")], setup: VENV, command: ".venv/bin/python main.py" },
-    Template { id: "bun", lang: "bun", files: &[file!("server.ts", "bun/server.ts"), file!("package.json", "bun/package.json")], setup: "bun install", command: "bun server.ts" },
-    Template { id: "go", lang: "go", files: &[file!("main.go", "go/main.go"), file!("go.mod", "go/go.mod.txt")], setup: "go build -o app .", command: "./app" },
+    Template { id: "node", lang: "node", files: &[file!("server.js", "node/server.js"), file!("package.json", "node/package.json")], setup: "npm install", command: "node server.js", web: true },
+    Template { id: "express", lang: "node", files: &[file!("server.js", "express/server.js"), file!("package.json", "express/package.json"), file!("public/index.html", "express/index.html")], setup: "npm install", command: "node server.js", web: true },
+    Template { id: "next", lang: "node", files: &[file!("package.json", "next/package.json"), file!("app/layout.js", "next/app/layout.js"), file!("app/page.js", "next/app/page.js")], setup: "npm install\nnpm run build", command: "npm start", web: true },
+    Template { id: "flask", lang: "python", files: &[file!("app.py", "flask/app.py"), file!("gunicorn.conf.py", "flask/gunicorn.conf.py"), file!("requirements.txt", "flask/requirements.txt")], setup: VENV, command: ".venv/bin/gunicorn app:app", web: true },
+    Template { id: "fastapi", lang: "python", files: &[file!("main.py", "fastapi/main.py"), file!("requirements.txt", "fastapi/requirements.txt")], setup: VENV, command: ".venv/bin/python main.py", web: true },
+    Template { id: "bun", lang: "bun", files: &[file!("server.ts", "bun/server.ts"), file!("package.json", "bun/package.json")], setup: "bun install", command: "bun server.ts", web: true },
+    Template { id: "go", lang: "go", files: &[file!("main.go", "go/main.go"), file!("go.mod", "go/go.mod.txt")], setup: "go build -o app .", command: "./app", web: true },
+    Template { id: "discord-js", lang: "node", files: &[file!("index.js", "discord-js/index.js"), file!("package.json", "discord-js/package.json"), file!("bot.json", "bot.json")], setup: "npm install", command: "node index.js", web: false },
+    Template { id: "discord-py", lang: "python", files: &[file!("bot.py", "discord-py/bot.py"), file!("requirements.txt", "discord-py/requirements.txt"), file!("bot.json", "bot.json")], setup: VENV, command: ".venv/bin/python bot.py", web: false },
+    Template { id: "worker-js", lang: "node", files: &[file!("index.js", "worker-js/index.js"), file!("package.json", "worker-js/package.json")], setup: "npm install", command: "node index.js", web: false },
+    Template { id: "worker-py", lang: "python", files: &[file!("main.py", "worker-py/main.py"), file!("requirements.txt", "worker-py/requirements.txt")], setup: VENV, command: ".venv/bin/python main.py", web: false },
 ];
 pub fn template(id: &str) -> Option<&'static Template> { TEMPLATES.iter().find(|t| t.id == id) }
 
@@ -41,14 +47,14 @@ pub fn detect(dir: &Path) -> (&'static str, String, String) {
         let mut setup = format!("{npm} install");
         if p["scripts"]["build"].is_string() { setup += &format!("\n{npm} run build"); }
         let main = p.s("main");
-        let file = [main.as_str(), "server.js", "index.js", "app.js"].into_iter().find(|f| !f.is_empty() && !f.contains(['"', ' ']) && has(f));
-        let start = if p["scripts"]["start"].is_string() { format!("{npm} run start") } else { file.map(|f| format!("{lang} {f}")).unwrap_or_default() };
+        let file = [main.as_str(), "server.js", "index.js", "app.js", "bot.js", "src/index.js"].into_iter().find(|f| !f.is_empty() && !f.contains(['"', ' ']) && has(f));
+        let start = if p["scripts"]["start"].is_string() { format!("{npm} run start") } else if ["dependencies", "devDependencies"].iter().any(|d| p[*d]["nuxt"].is_string()) { format!("{lang} .output/server/index.mjs") } else { file.map(|f| format!("{lang} {f}")).unwrap_or_default() };
         return (lang, setup, start);
     }
     if has("go.mod") { return ("go", "go build -o app .".into(), "./app".into()) }
-    if let Some(f) = ["main.py", "app.py", "server.py", "bot.py"].into_iter().find(|f| has(f)) { return venv(&format!("python {f}")) }
+    if let Some(f) = ["main.py", "app.py", "server.py", "bot.py", "index.py"].into_iter().find(|f| has(f)) { return venv(&format!("python {f}")) }
     if has("requirements.txt") { return ("python", VENV.into(), String::new()) }
-    if let Some(f) = ["server.js", "index.js", "app.js"].into_iter().find(|f| has(f)) { return ("node", String::new(), format!("node {f}")) }
+    if let Some(f) = ["server.js", "index.js", "app.js", "bot.js"].into_iter().find(|f| has(f)) { return ("node", String::new(), format!("node {f}")) }
     ("", String::new(), String::new())
 }
 
@@ -192,6 +198,23 @@ pub async fn install(app: &S, name: &str) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(pack);
     Ok(())
 }
+/// Programs of a language that lost the right to run get it back: version 0.2 took it away when Composer was installed.
+pub fn mend(app: &S) {
+    #[cfg(unix)]
+    for l in ["node", "bun"] { let n = runnable(&app.cfg.runtime().join(l)); if n > 0 { tracing::info!("{n} programs of {l} can run again") } }
+    let _ = app;
+}
+#[cfg(unix)]
+fn runnable(dir: &Path) -> usize {
+    use std::os::unix::fs::PermissionsExt;
+    let mut n = 0;
+    for e in walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+        let place = e.path().parent().and_then(|p| p.file_name()).and_then(|p| p.to_str()).unwrap_or("");
+        if place != "bin" && !place.ends_with("-bin") { continue }
+        if e.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 == 0) && open(e.path()).is_ok() { n += 1 }
+    }
+    n
+}
 /// Customers may look into this folder.
 fn open(p: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -204,6 +227,17 @@ pub fn remove(app: &S, name: &str) -> std::io::Result<()> { std::fs::remove_dir_
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn programs_can_run_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("sora-m-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(d.join("24/bin")).unwrap();
+        for f in ["24/bin/node", "24/README.md"] { std::fs::write(d.join(f), "x").unwrap(); std::fs::set_permissions(d.join(f), std::fs::Permissions::from_mode(0o644)).unwrap(); }
+        assert_eq!((runnable(&d), runnable(&d)), (1, 0));
+        assert_eq!(std::fs::metadata(d.join("24/README.md")).unwrap().permissions().mode() & 0o777, 0o644);
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test]
     fn finds_commands() {
         let d = std::env::temp_dir().join(format!("sora-d-{}", rand::random::<u32>()));
@@ -213,6 +247,8 @@ mod tests {
         assert_eq!(detect(&d).2, ".venv/bin/python app.py");
         std::fs::write(d.join("package.json"), r#"{"scripts":{"build":"x","start":"y"}}"#).unwrap();
         assert_eq!(detect(&d), ("node", "npm install\nnpm run build".into(), "npm run start".into()));
+        std::fs::write(d.join("package.json"), r#"{"scripts":{"build":"nuxt build"},"dependencies":{"nuxt":"^4"}}"#).unwrap();
+        assert_eq!(detect(&d).2, "node .output/server/index.mjs");
         std::fs::write(d.join("package.json"), r#"{"main":"index.js"}"#).unwrap();
         std::fs::write(d.join("index.js"), "").unwrap();
         assert_eq!(detect(&d).2, "node index.js");

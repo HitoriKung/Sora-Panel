@@ -63,9 +63,17 @@ pub async fn delete_ftp(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> 
 
 // ---- Scheduled tasks ----
 pub async fn cron(State(app): State<S>, ctx: Ctx) -> R {
-    Ok(Json(json!(all(&app, &ctx, "cron_jobs", "t.id,t.name,t.schedule,t.kind,t.command,t.php_version,t.enabled,t.last_run,t.last_status,t.last_output", "t.name")?)))
+    let mut v = all(&app, &ctx, "cron_jobs", "t.id,t.name,t.schedule,t.kind,t.command,t.php_version,t.enabled,t.last_run,t.last_status,t.last_output", "t.name")?;
+    for j in &mut v { j["next"] = json!(if j.b("enabled") { sched::next(&j.s("schedule"), 1).and_then(|v| v.first().copied()) } else { None }); }
+    Ok(Json(json!(v)))
 }
-fn cron_values(app: &S, u: &Value, b: &Value) -> Result<(String, String, String, String, String), E> {
+/// When a schedule would be due, and the clock it follows.
+pub async fn cron_times(_: Ctx, Query(q): Query<Value>) -> R {
+    let next = sched::next(&q.s("schedule"), 3).ok_or_else(|| bad("The schedule needs five fields, such as 0 3 * * *"))?;
+    let now = chrono::Local::now();
+    Ok(Json(json!({"next": next, "clock": now.format("%H:%M").to_string(), "zone": now.format("%:z").to_string()})))
+}
+pub fn cron_values(app: &S, u: &Value, b: &Value) -> Result<(String, String, String, String, String), E> {
     let (name, schedule, kind, command, ver) = (b.s("name"), b.s("schedule"), b.s("kind"), b.s("command"), b.s("php_version"));
     if name.is_empty() {
         return Err(bad("Give the task a name"));
@@ -76,7 +84,11 @@ fn cron_values(app: &S, u: &Value, b: &Value) -> Result<(String, String, String,
     match kind.as_str() {
         "backup" => {}
         "php" => {
-            os::by(u.i("id"), || paths::existing(&app.cfg.home(&u.s("username")), &command)).map_err(|_| bad("The script was not found in this account"))?;
+            // The script alone, or with its arguments: "site/artisan schedule:run".
+            os::by(u.i("id"), || {
+                let home = app.cfg.home(&u.s("username"));
+                paths::existing(&home, &command).or_else(|e| command.split_once(' ').map_or(Err(e), |(p, _)| paths::existing(&home, p)))
+            }).map_err(|_| bad("The script was not found in this account"))?;
             if !ver.is_empty() && php::pick(app, &ver).is_none() {
                 return Err(bad("This PHP version is not installed"));
             }

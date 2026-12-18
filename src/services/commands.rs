@@ -12,7 +12,7 @@ pub fn log_file(app: &S, uid: i64) -> PathBuf { app.cfg.logs().join("apps").join
 static RUNNING: Mutex<Option<HashMap<i64, tokio::task::AbortHandle>>> = Mutex::new(None);
 
 /// Where a command runs and with which versions.
-pub struct Place { pub cwd: String, pub php: String, pub runtime: String, pub env: String }
+pub struct Place { pub cwd: String, pub php: String, pub runtime: String, pub env: String, pub room: String }
 
 /// What a shell would understand and nothing here does.
 fn shell_part(args: &[String]) -> Option<&String> {
@@ -33,7 +33,7 @@ pub fn start(app: &S, user: &Value, place: Place, line: &str) -> Result<(), E> {
     std::fs::create_dir_all(log.parent().unwrap())?;
     let full = { let _as = os::act(uid); paths::existing(&app.cfg.home(&user.s("username")), &place.cwd)? };
     let c = if php { None } else {
-        Some(apps::build(app, uid, &user.s("username"), &place.cwd, line, &place.env, &place.runtime).map_err(|e| bad(format!("{e:#}")))?)
+        Some(apps::build(app, uid, &user.s("username"), &place.cwd, line, &place.env, &place.runtime, &place.room).map_err(|e| bad(format!("{e:#}")))?)
     };
     let mut all = RUNNING.lock().unwrap();
     // Looking and claiming happen under one lock, so two calls cannot both begin.

@@ -1,35 +1,44 @@
 // One application from the inside: how it runs, its console, its repository on GitHub and its settings.
-import { state, h, t, icon, get, post, put, del, size, when, siteUrl, toast, act, btn, quiet, tag, dialog, confirmDo, formPanel, panel, head, facts, staff, page, every, go, refresh } from "./core.js";
+import { state, h, t, icon, get, post, put, del, size, when, siteUrl, toast, act, btn, quiet, tag, dialog, confirmDo, formPanel, panel, head, facts, staff, page, every, go, refresh, popup } from "./core.js";
 import { lineChart, choice } from "./dash.js";
-import { around, tile, stateTag, what, switches, share, connect, reinstall, remove, limits, numbers, repoFields } from "./apps.js";
+import { around, tile, stateTag, what, switches, share, connect, reinstall, remove, limits, numbers, repoFields, isBot, isReady } from "./apps.js";
+import { bot } from "./bot.js";
 
-const TABS = [["", "Overview"], ["console", "Console"], ["github", "GitHub"], ["variables", "Variables"], ["domains", "Domains"], ["settings", "Settings"]];
+/** [address, name, icon, when it makes sense] */
+const SECTIONS = [["", "Overview", "home"], ["bot", "Discord bot", "bot", (a) => isBot(a) || (!a.web && a.kind === "own")], ["console", "Console", "app"], ["domains", "Addresses", "globe", (a) => a.web], ["variables", "Variables", "key"], ["github", "GitHub", "branch"], ["settings", "Settings", "gear"]];
 
 page("app", async (id, tab = "") => {
   const [rows, c] = await Promise.all([get("/apps"), around()]);
   let a = rows.find((x) => x.id === Number(id));
-  if (!a) return [h("a", { class: "back", href: "#/apps" }, icon("back"), t("Applications")), head("This application does not exist"), h("a", { class: "btn", href: "#/apps" }, t("All applications"))];
-  const listeners = [], top = h("div", { class: "inst-top" });
+  const back = h("a", { class: "back", href: "#/apps" }, icon("back"), t("Applications"));
+  if (!a) return [back, head("This application does not exist"), h("a", { class: "btn", href: "#/apps" }, t("All applications"))];
+  const list = SECTIONS.filter(([, , , when]) => !when || when(a));
+  if (!list.some(([k]) => k === tab)) tab = "";
+  const listeners = [], top = h("div", { class: "shead" });
+  const more = (e) => popup(e, [["Reinstall", "box", () => reinstall(a, look)], a.web && ["Connect a website", "link", () => connect(c, a)], 0, ["Delete application", "trash", () => remove(a, () => go("apps")), { danger: true }]]);
   const draw = () => {
     const first = a.sites[0], f = top.contains(document.activeElement) && [...top.querySelectorAll("a,button")].indexOf(document.activeElement);
     top.replaceChildren(tile(a.kind, a.runtime.split("-")[0]),
-      h("div", { class: "what" }, h("div", { class: "title" }, h("h1", null, a.name), stateTag(a)), h("div", { class: "muted" }, h("span", null, [what(a, c.rt), staff() && a.owner].filter(Boolean).join(", ")), first && h("a", { href: siteUrl(first.name, first.ssl_type), target: "_blank", rel: "noopener" }, first.name))),
-      h("div", { class: "row" }, switches(a, look), h("a", { class: "btn", href: `#/files/${a.user_id}/${encodeURIComponent(a.cwd)}` }, icon("folder"), t("Files"))));
+      h("div", { class: "sname" }, h("h1", null, a.name),
+        h("div", { class: "row" }, first && h("a", { class: "surl", href: siteUrl(first.name, first.ssl_type), target: "_blank", rel: "noopener" }, icon(first.ssl_type ? "lock" : "globe"), first.name),
+          stateTag(a), tag(what(a, c.rt)), !a.web && tag("No visitors"), staff() && h("span", { class: "muted small" }, t(`Account: ${a.owner}`)))),
+      h("div", { class: "row sacts" }, switches(a, look), h("a", { class: "btn", href: `#/files/${a.user_id}/${encodeURIComponent(a.cwd)}` }, icon("folder"), t("Files")), btn("More", more, { icon: "dots", iconOnly: true })));
     if (f !== false) top.querySelectorAll("a,button")[f]?.focus();
   };
   async function look() {
     const now = (await get("/apps")).find((x) => x.id === a.id);
     if (!now) return go("apps");
-    const changed = now.state !== a.state || now.enabled !== a.enabled || now.command !== a.command || JSON.stringify(now.sites) !== JSON.stringify(a.sites);
+    const changed = now.state !== a.state || now.enabled !== a.enabled || now.command !== a.command || now.env !== a.env || JSON.stringify(now.sites) !== JSON.stringify(a.sites);
     a = now;
     if (changed) draw();
     listeners.forEach((f) => f(a));
   }
   draw();
-  every(2500, () => document.querySelector("dialog[open]") || look().catch(() => {}));
-  const body = await (PARTS[tab] || PARTS[""])({ a, c, look, watch: (f) => listeners.push(f) });
-  return [h("a", { class: "back", href: "#/apps" }, icon("back"), t("Applications")), top,
-    h("nav", { class: "tabs", "aria-label": t("Application") }, TABS.map(([k, l]) => h("a", { href: `#/app/${a.id}${k ? "/" + k : ""}`, "aria-current": k === tab ? "page" : null }, t(l)))), body];
+  every(2500, () => document.querySelector("dialog[open],.drop.ctx") || look().catch(() => {}));
+  const body = await PARTS[tab]({ a, c, look, watch: (f) => listeners.push(f) });
+  return [back, top, h("div", { class: "site" },
+    h("nav", { class: "snav", "aria-label": t("Application") }, list.map(([k, l, ic]) => h("a", { href: `#/app/${a.id}${k ? "/" + k : ""}`, "aria-current": k === tab ? "page" : null }, icon(ic), h("span", null, t(l))))),
+    h("div", { class: "smain" }, body))];
 });
 
 // ---- Overview ----
@@ -46,10 +55,12 @@ function overview({ a, c, watch }) {
       figure("Processor", on ? pct(a.cpu ?? 0) : "0%", a.cpu_pct > 0 ? `of ${a.cpu_pct}% of the server` : "of the whole server", on ? n.cpu : 0),
       figure("Memory", size(on ? a.ram || 0 : 0), a.ram_mb > 0 ? `of ${size(a.ram_mb * 1048576)}` : "No own limit", on ? n.ram : 0));
     about.replaceChildren(facts([
-      ["Language", what(a, c.rt)], ["Start command", h("code", null, a.command || t("None yet"))], ["Folder", h("a", { href: `#/files/${a.user_id}/${encodeURIComponent(a.cwd)}` }, a.cwd)], ["Port", h("code", null, String(a.port))],
+      ["Language", what(a, c.rt)], ["Start command", h("code", null, a.command || t("None yet"))], ["Folder", h("a", { href: `#/files/${a.user_id}/${encodeURIComponent(a.cwd)}` }, a.cwd)], a.web && ["Port", h("code", null, String(a.port))],
+      ["Reach", t(a.open ? "All files of the account" : "Only its own folder")],
       ["Source", a.deploy ? h("a", { href: `#/app/${a.id}/github` }, `${a.deploy.repo} (${a.deploy.branch})`) : t(a.kind === "own" ? "Uploaded" : a.kind ? "Template" : "Files of the account")],
-      ["Addresses", a.sites.length ? a.sites.map((d) => h("div", null, h("a", { href: siteUrl(d.name, d.ssl_type), target: "_blank", rel: "noopener" }, d.name))) : h("a", { href: `#/app/${a.id}/domains` }, t("Connect website"))],
+      a.web && ["Addresses", a.sites.length ? a.sites.map((d) => h("div", null, h("a", { href: siteUrl(d.name, d.ssl_type), target: "_blank", rel: "noopener" }, d.name))) : h("a", { href: `#/app/${a.id}/domains` }, t("Connect website"))],
     ]));
+    if (!isReady(a)) figures.prepend(h("div", { class: "note warn" }, t("The bot starts as soon as it has its token."), " ", h("a", { href: `#/app/${a.id}/bot` }, t("Enter the token"))));
     if (!/^(running|stopped|installing|starting)$/.test(a.state)) figures.prepend(h("div", { class: "note bad" }, t(a.state), " ", h("a", { href: `#/app/${a.id}/console` }, t("Open the console"))));
   };
   const note = (a) => { live.push({ at: Date.now() / 1000, cpu: a.state === "running" ? a.cpu ?? 0 : 0, ram: a.state === "running" ? a.ram || 0 : 0 }); if (live.length > 240) live.shift(); if (range === "live") show([...live]); };
@@ -213,12 +224,14 @@ function settings({ a, c }) {
     formPanel("Settings", [
       { name: "name", label: "Name", value: a.name, required: true }, limits(a),
       { name: "runtime", label: "Language", type: "select", value: a.runtime, options: [["", "None"], ...choices.map((r) => [r.name, r.title])] },
-      { name: "command", label: "Start command", value: a.command, required: true, placeholder: "node server.js", hint: "The program must listen on the port in the PORT variable." },
+      { name: "command", label: "Start command", value: a.command, required: true, placeholder: "node server.js", hint: a.web ? "The program must listen on the port in the PORT variable." : null },
       { name: "setup", label: "Installation commands", type: "area", rows: 3, value: a.setup, hint: "One per line. They run before the first start and when you reinstall." },
       { name: "cwd", label: "Folder", value: a.cwd },
+      { name: "web", label: "Has visitors", type: "check", value: !!a.web, hint: "Switch it off for bots and other programs that need no address." },
+      { name: "open", label: "May use all files of the account", type: "check", value: !!a.open, hint: "Off is safer: the program only reaches its own folder. Commands of this application follow the same rule." },
     ], async (v) => { await put(`/apps/${a.id}`, numbers(v)); toast("Application saved"); refresh(); }, "Save and restart"),
     h("div", { class: "pile" },
       panel("Reinstall", [h("p", { class: "muted", style: "margin-bottom:1rem" }, t("Installs the libraries again, or puts the original files back.")), btn(a.command ? "Reinstall" : "Upload project", () => reinstall(a, refresh), { icon: "box" })]),
       panel("Delete application", [h("p", { class: "muted", style: "margin-bottom:1rem" }, t("The program stops. Connected websites show their own files again.")), btn("Delete application", () => remove(a, () => go("apps")), { class: "danger", icon: "trash" })])));
 }
-const PARTS = { "": overview, console: terminal, github: ({ a }) => github({ app: a.id }), variables, domains, settings };
+const PARTS = { "": overview, bot, console: terminal, github: ({ a }) => github({ app: a.id }), variables, domains, settings };

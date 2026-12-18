@@ -165,13 +165,19 @@ pub fn usage(_: &S, _: i64, _: i64) -> Option<Usage> { None }
 pub fn account(_: &S, _: i64) -> Option<Usage> { None }
 #[cfg(windows)]
 pub fn forget_app(_: &S, _: i64, _: i64) {}
+#[cfg(windows)]
+pub fn end_app(_: &S, _: i64, _: i64) {}
+#[cfg(windows)]
+pub struct Cell;
+#[cfg(windows)]
+pub fn cell(app: &S, uid: i64, c: &mut tokio::process::Command) -> anyhow::Result<Cell> { prepare(app, uid, c).map(|_| Cell) }
 
 /// What an application uses right now: memory in bytes, processor time so far in microseconds, and
 /// how often it was ended because its memory was full.
 pub struct Usage { pub ram: u64, pub cpu: u64, pub full: u64 }
 
 #[cfg(unix)]
-pub use groups::{account, forget, forget_app, prepare, prepare_app, refresh, usage};
+pub use groups::{account, cell, end_app, forget, forget_app, prepare, prepare_app, refresh, usage};
 /// Control groups (version 2). An account is the folder u<id>, a customer lies inside the folder of
 /// the reseller. Programs sit in the folder "run" below it, because a group with groups inside
 /// cannot hold programs itself.
@@ -302,9 +308,41 @@ mod groups {
         // Files that the system keeps in memory only because nobody else needs the room do not count.
         Some(Usage { ram: now.saturating_sub(find(&read("memory.stat"), "inactive_file ")), cpu: find(&read("cpu.stat"), "usage_usec "), full: find(&read("memory.events"), "oom_kill ") })
     }
+    /// End everything an application has started, also what moved itself to the background.
+    pub fn end_app(app: &S, uid: i64, id: i64) {
+        if let Some(p) = app_folder(app, uid, id).filter(|p| p.exists()) { let _ = std::fs::write(p.join("cgroup.kill"), "1"); }
+    }
+    /// A place of its own for one command. Whatever is left of it ends when this is dropped.
+    pub struct Cell(Option<PathBuf>);
+    pub fn cell(app: &S, uid: i64, c: &mut tokio::process::Command) -> anyhow::Result<Cell> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let p = if free(app, uid)? { base(app).cloned() } else {
+            match enter(app, uid) { None => None, Some(r) => { r.map_err(|e| anyhow::anyhow!("limits for account {uid}: {e}"))?; folder(app, uid) } }
+        };
+        let Some(p) = p.map(|p| p.join(format!("t{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))) else { return Ok(Cell(None)) };
+        let open = || -> std::io::Result<std::fs::File> {
+            std::fs::create_dir_all(&p)?;
+            write(&p, -1, -1)?;
+            std::fs::OpenOptions::new().write(true).open(p.join("cgroup.procs"))
+        };
+        let procs = open().map_err(|e| anyhow::anyhow!("limits for account {uid}: {e}"))?;
+        unsafe { c.pre_exec(move || (&procs).write_all(b"0")); }
+        Ok(Cell(Some(p)))
+    }
+    impl Drop for Cell {
+        fn drop(&mut self) {
+            let Some(p) = self.0.take() else { return };
+            let _ = std::fs::write(p.join("cgroup.kill"), "1");
+            clear(p);
+        }
+    }
     pub fn forget_app(app: &S, uid: i64, id: i64) {
         let Some(p) = app_folder(app, uid, id).filter(|p| p.exists()) else { return };
         let _ = std::fs::write(p.join("cgroup.kill"), "1");
+        clear(p);
+    }
+    /// The folder can go as soon as its last program has ended.
+    fn clear(p: PathBuf) {
         tokio::spawn(async move {
             for _ in 0..40 {
                 if std::fs::remove_dir(&p).is_ok() { return }

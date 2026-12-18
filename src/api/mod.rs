@@ -2,6 +2,7 @@ mod accounts;
 mod admin;
 mod ai;
 mod mcp;
+mod moves;
 mod announcements;
 mod apps;
 mod brand;
@@ -140,6 +141,7 @@ pub fn router(app: S) -> Router {
         .route("/ftp", get(hosting::ftp).post(hosting::create_ftp))
         .route("/ftp/{id}", put(hosting::update_ftp).delete(hosting::delete_ftp))
         .route("/cron", get(hosting::cron).post(hosting::create_cron))
+        .route("/cron/times", get(hosting::cron_times))
         .route("/cron/{id}", put(hosting::update_cron).delete(hosting::delete_cron))
         .route("/cron/{id}/run", post(hosting::run_cron))
         .route("/apps", get(apps::list).post(apps::create))
@@ -151,6 +153,7 @@ pub fn router(app: S) -> Router {
         .route("/apps/{id}/install", post(apps::install))
         .route("/apps/{id}/domain", post(apps::connect))
         .route("/apps/{id}/domain/{domain}", delete(apps::disconnect))
+        .route("/apps/{id}/bot", get(apps::bot).put(apps::set_bot))
         .route("/runtimes", get(apps::runtimes))
         .route("/apps/{id}/{action}", post(apps::action))
         .route("/backups", get(hosting::backups).post(hosting::create_backup))
@@ -159,6 +162,9 @@ pub fn router(app: S) -> Router {
         .route("/backups/{id}", delete(hosting::delete_backup))
         .route("/backups/{id}/inside", get(hosting::inside_backup))
         .route("/backups/{id}/place", post(hosting::place_backup))
+        .route("/moves", get(moves::list).post(moves::upload).layer(DefaultBodyLimit::disable()))
+        .route("/moves/file", post(moves::from_file))
+        .route("/moves/{id}", get(moves::get).post(moves::run).delete(moves::remove))
         .route("/ai", get(ai::list).post(ai::create_key).put(ai::settings))
         .route("/ai/ask", post(ai::ask))
         .route("/ai/answer", post(ai::answer))
@@ -177,6 +183,9 @@ pub fn router(app: S) -> Router {
         .route("/update/install", post(update::install))
         .route("/update/upload", post(update::upload).layer(DefaultBodyLimit::max(300 << 20)))
         .route("/update/rollback", post(update::rollback))
+        .route("/incidents", get(scans::incidents))
+        .route("/domains/{id}/shield", put(scans::shield_save))
+        .route("/scans/{id}/preview", get(scans::preview))
         .route("/scans/quarantine", post(scans::quarantine_all))
         .route("/scans/{id}/{action}", post(scans::action))
         .route("/quarantine/{id}/{action}", post(scans::held))
@@ -242,7 +251,7 @@ fn asset(name: &str) -> Response {
         ($($n:literal)*) => { match name { $($n => Some(include_bytes!(concat!("../../ui/", $n)) as &'static [u8]),)* _ => None } };
     }
     let name = if name == "favicon.ico" { "logo.svg" } else { name };
-    let Some(body) = files!("index.html" "app.css" "core.js" "pages.js" "site.js" "guides.js" "plans.js" "admin.js" "look.js" "editor.js" "th.js" "install.js" "shell.js" "more.js" "apps.js" "files.js" "code.js" "dash.js" "studio.js" "care.js" "instance.js" "mcp.js" "bell.js" "sw.js" "logo.svg"
+    let Some(body) = files!("index.html" "app.css" "core.js" "pages.js" "site.js" "guides.js" "plans.js" "admin.js" "look.js" "editor.js" "th.js" "install.js" "shell.js" "more.js" "apps.js" "files.js" "code.js" "dash.js" "studio.js" "care.js" "import.js" "protect.js" "instance.js" "bot.js" "tasks.js" "mcp.js" "bell.js" "sw.js" "logo.svg"
         "line-seed-400.woff2" "line-seed-700.woff2" "line-seed-800.woff2" "line-seed-license.txt") else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };

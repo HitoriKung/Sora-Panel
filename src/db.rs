@@ -153,6 +153,11 @@ CREATE INDEX IF NOT EXISTS i_dns ON dns_records(domain_id);
 CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'info',
   title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', sender TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS i_notes ON notes(user_id,id);
+CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'reading', note TEXT NOT NULL DEFAULT '', look TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, domain_id INTEGER NOT NULL DEFAULT 0, ip TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL, what TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', done TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 1, first INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS i_incidents ON incidents(user_id,at);
 CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, endpoint TEXT NOT NULL UNIQUE,
   p256dh TEXT NOT NULL, auth TEXT NOT NULL, base TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
 "#;
@@ -186,6 +191,12 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ("domains", "hotlink", "TEXT NOT NULL DEFAULT '{}'", ""),
     ("ip_rules", "kind", "TEXT NOT NULL DEFAULT 'block'", ""),
     ("brands", "look_reseller", "TEXT NOT NULL DEFAULT '{}'", ""),
+    ("domains", "shield", "TEXT NOT NULL DEFAULT '{}'", ""),
+    ("quarantine", "cleaned", "INTEGER NOT NULL DEFAULT 0", ""),
+    // A program without visitors, such as a bot, has web=0. One from before this version may go on
+    // using all files of its account, a new one stays in its own folder.
+    ("apps", "web", "INTEGER NOT NULL DEFAULT 1", ""),
+    ("apps", "open", "INTEGER NOT NULL DEFAULT 1", ""),
 ];
 
 impl Db {

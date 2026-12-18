@@ -280,7 +280,7 @@ async fn session(app: S, mut w: Wire) -> anyhow::Result<()> {
                 let res: Result<(), String> = match job {
                     Job::Send(b) => data.write_all(&b).await.map_err(|e| e.to_string()),
                     Job::Read(mut f) => tokio::io::copy(&mut f, &mut data).await.map(|_| ()).map_err(|e| e.to_string()),
-                    Job::Write(mut f) => receive(&app, a.uid, &mut data, &mut f).await,
+                    Job::Write(mut f) => { let r = receive(&app, a.uid, &mut data, &mut f).await; super::scan::mark(a.uid); r }
                 };
                 let _ = data.shutdown().await;
                 match res {

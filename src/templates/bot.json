@@ -1,0 +1,8 @@
+{
+  "status": { "presence": "online", "type": "playing", "text": "/help" },
+  "welcome": { "on": false, "channel": "", "text": "Welcome to {server}, {user}!" },
+  "commands": [
+    { "name": "hello", "description": "Say hello to the bot", "reply": "Hello {user}! I am up and running.", "title": "", "color": "#7c3aed", "private": false }
+  ],
+  "replies": []
+}

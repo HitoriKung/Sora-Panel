@@ -184,13 +184,14 @@ export function work(uid) {
       for (const f of files) { let a = ""; for (const x of f.to.split("/").filter(Boolean)) dirs.add((a = join(a, x))); by.set(f.to, [...(by.get(f.to) || []), f.file]); }
       for (const d of [...dirs].sort()) await P("create", { path: join(path, folderOf(d)), name: nameOf(d), dir: true }).catch((e) => { if (!/already exists/.test(e.message)) throw e; });
       const all = files.reduce((a, f) => a + f.file.size, 0) || 1;
-      let done = 0;
+      let done = 0, danger = false;
       for (const [to, list] of by) {
         const part = list.reduce((a, f) => a + f.size, 0);
-        await upload(`/files/upload?${query(uid, join(path, to))}`, list, (p) => note(Math.round(((done + (part * p) / 100) * 100) / all), files.length));
+        const up = await upload(`/files/upload?${query(uid, join(path, to))}`, list, (p) => note(Math.round(((done + (part * p) / 100) * 100) / all), files.length));
         done += part;
+        danger ||= up.found?.length > 0;
       }
-      toast("Upload finished");
+      danger ? toast("Upload finished, but a file looks dangerous. Open Security to see it.", true) : toast("Upload finished");
       return true;
     },
   };
