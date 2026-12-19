@@ -1,5 +1,5 @@
 // Support tickets, API access, branding, appearance and Google Drive.
-import { state, h, t, icon, get, post, put, del, upload, size, when, toast, act, btn, quiet, tag, dialog, confirmDo, field, formPanel, listPanel, panel, head, facts, staff, ownerCol, page, every, go, refresh } from "./core.js";
+import { state, h, t, icon, get, post, put, del, upload, size, when, toast, act, btn, quiet, tag, dialog, confirmDo, field, formPanel, listPanel, panel, head, facts, staff, ownerCol, page, every, go, refresh, parts, cells, quietList, listRow, face, copyText } from "./core.js";
 import { logo, saveLook, unread, action } from "./shell.js";
 import { ownerField } from "./pages.js";
 
@@ -61,33 +61,47 @@ const DOCS = [
   ["Customers", [["GET", "/system/usage", "Use of the server by account"], ["GET", "/announcements", "All announcements"], ["POST", "/announcements", "Publish an announcement", { kind: "maintenance", title: "Maintenance on Sunday" }]], "staff"],
   ["Server", [["GET", "/system", "Processor, memory, disk and services"], ["POST", "/services/{name}/restart", "Restart a service"], ["GET", "/audit", "Activity log"], ["GET", "/settings", "Settings"]], "admin"],
 ];
-const copy = (text) => act(async () => { try { await navigator.clipboard.writeText(text); } catch { throw new Error("The browser did not allow copying. Select the text and press Ctrl+C."); } }, "Copied");
 async function newToken() {
   const r = await dialog({ title: "Create API token", text: "A token acts as this account, without two-step sign in. Keep it secret.", label: "Create token", fields: [{ name: "name", label: "What is it for?", required: true, placeholder: "billing" },
     { name: "readonly", label: "Read only", type: "check", hint: "The token can look at everything but change nothing." },
     { name: "days", label: "Valid for", type: "select", value: "365", options: [["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["0", "Until I delete it"]] }], submit: (v) => post("/me/tokens", { ...v, days: Number(v.days) }) });
   if (r) {
-    await dialog({ title: "Copy your token now", text: "It is shown only once.", body: [h("code", { class: "secret" }, r.token), h("p", { style: "margin-bottom:1rem" }, btn("Copy", () => copy(r.token), { icon: "file" }))] });
+    await dialog({ title: "Copy your token now", text: "It is shown only once.", body: [h("code", { class: "secret" }, r.token), h("p", { style: "margin-bottom:1rem" }, btn("Copy", () => copyText(r.token), { icon: "copy" }))] });
     refresh();
   }
 }
-page("api", async () => {
+const AREA = { Account: "user", Websites: "globe", Applications: "app", "Databases and mail": "db", "Files, FTP and backups": "folder", "Customers and plans": "users", Care: "shield", "GitHub and console": "branch", Customers: "horn", Server: "gear" };
+page("api", async (tab = "") => {
   if (!state.me.api) return [head("API access"), h("div", { class: "note" }, t("API access is turned off for this account. Ask your hosting provider to turn it on."))];
   const tok = await get("/me/tokens"), base = `${location.origin}/api/v1`, role = state.me.user.role, locked = !!state.me.acting_for;
   const curl = (m, p, b) => `curl -H "Authorization: Bearer YOUR_TOKEN"${m === "GET" ? "" : ` -X ${m}`}${b ? ` -H "Content-Type: application/json" -d "${JSON.stringify(b).replaceAll('"', '\\"')}"` : ""} "${base}${p}"`;
-  return [head("API access", "Connect your own programs, such as a billing system, to the panel.", btn("Create token", newToken, { class: "main", icon: "plus", disabled: locked })),
-    locked && h("div", { class: "note" }, t("Only the account owner can create or delete tokens.")),
-    h("div", { class: "cols" },
-      panel("How to connect", [facts([["Address", h("code", null, base)], ["Sign in", h("code", null, "Authorization: Bearer YOUR_TOKEN")], ["Format", "JSON"], ["Limit", t("120 requests per minute")]]),
-        h("p", { class: "muted", style: "margin-top:1rem" }, t("A token may do what its account may do. Errors come with a status of 400 or higher and an \"error\" text.")),
-        location.protocol === "http:" && h("div", { class: "note warn", style: "margin:1rem 0 0" }, t("This address is not encrypted. Open the panel over HTTPS, so nobody can read the token."))]),
-      panel("First request", [h("pre", { class: "snip" }, curl("GET", "/me")), btn("Copy", () => copy(curl("GET", "/me")), { icon: "file" })])),
-    listPanel("Your tokens", tok, [{ label: "Name", cell: (x) => h("span", { class: "name" }, x.name) }, { label: "Access", cell: (x) => tag(x.readonly ? "Read only" : "Full access", x.readonly ? "plain" : "") },
-      { label: "Valid until", cell: (x) => (x.expires_at ? (x.expires_at * 1000 < Date.now() ? tag("Expired", "bad") : when(x.expires_at)) : t("No end date")) }, { label: "Last used", cell: (x) => when(x.used_at) },
-      { acts: 1, cell: (x) => !locked && quiet(`Delete token ${x.name}`, "trash", async () => { if (await confirmDo(`Delete ${x.name}?`, "Programs that use this token stop working.", "Delete token", () => del(`/me/tokens/${x.id}`), "Token deleted")) refresh(); }, 1) }],
-    { title: "No API tokens", text: "Create one to control the panel from your own programs." }),
-    h("section", { class: "panel" }, h("header", null, h("h2", null, t("What you can call"))), h("div", { class: "calls" }, DOCS.filter((d) => !d[2] || role === "admin" || (d[2] === "staff" && staff())).map(([title, list]) => [h("h3", null, t(title)), list.map(([m, p, text, b]) =>
-      h("details", null, h("summary", null, h("b", { class: "verb " + m.toLowerCase() }, m), h("code", null, p), h("span", { class: "muted" }, t(text))), h("pre", { class: "snip" }, curl(m, p, b)), btn("Copy", () => copy(curl(m, p, b)), { icon: "file" })))])))];
+  const snip = (text) => h("div", { class: "snipbox" }, h("pre", { class: "snip" }, text), quiet("Copy", "copy", () => copyText(text)));
+  const add = () => btn("Create token", newToken, { class: "main", icon: "plus", disabled: locked });
+  const SHEETS = {
+    "": () => quietList(tok, (x) => {
+      const over = x.expires_at && x.expires_at * 1000 < Date.now();
+      return listRow({ face: face("key"), name: x.name, sub: t(x.readonly ? "Read only" : "Full access"), mid: [h("div", { class: "small muted" }, t("Valid until")), x.expires_at ? when(x.expires_at) : t("No end date")],
+        state: [h("span", { class: "cond " + (over ? "bad" : "on") }, t(over ? "Expired" : "Active")), h("span", { class: "small muted" }, t(x.used_at ? `Used ${when(x.used_at)}` : "Not used yet"))],
+        acts: !locked && quiet(`Delete token ${x.name}`, "trash", async () => { if (await confirmDo(`Delete ${x.name}?`, "Programs that use this token stop working.", "Delete token", () => del(`/me/tokens/${x.id}`), "Token deleted")) refresh(); }) });
+    }, { find: (x) => x.name, empty: ["key", "No API tokens", "Create one to control the panel from your own programs.", add()] }),
+    start: () => [location.protocol === "http:" && h("div", { class: "note warn" }, t("This address is not encrypted. Open the panel over HTTPS, so nobody can read the token.")),
+      panel("How to connect", [cells([["Address", base], ["Sign in", "Authorization: Bearer YOUR_TOKEN"], ["Format", "JSON", 1], ["Limit", t("120 requests per minute"), 1]]), h("p", { class: "muted small after" }, t("A token may do what its account may do. Errors come with a status of 400 or higher and an \"error\" text."))]),
+      panel("First request", snip(curl("GET", "/me")))],
+    reference: () => {
+      const groups = DOCS.filter((d) => !d[2] || role === "admin" || (d[2] === "staff" && staff())), box = h("div", { class: "llist" });
+      const draw = (q) => {
+        const l = groups.map(([title, list]) => [title, list.filter(([m, p, text]) => `${m} ${p} ${text} ${t(text)} ${t(title)}`.toLowerCase().includes(q))]).filter(([, list]) => list.length);
+        box.replaceChildren(...(l.length ? l.map(([title, list]) => h("details", { class: "ability", open: !!q }, h("summary", null, face(AREA[title] || "code"), h("b", null, t(title)), h("span", { class: "small muted num" }, list.length), icon("chev")),
+          h("div", { class: "calls" }, list.map(([m, p, text, b]) => h("details", null, h("summary", null, h("b", { class: "verb " + m.toLowerCase() }, m), h("code", null, p), h("span", { class: "muted" }, t(text))), snip(curl(m, p, b))))))) : [h("div", { class: "empty" }, h("b", null, t("Nothing matches")), t("Try a shorter search."))]));
+      };
+      draw("");
+      return [h("label", { class: "find wholefind" }, h("span", { class: "sr" }, t("Search for a call")), h("input", { type: "search", placeholder: t("Search for a call"), oninput: (e) => draw(e.target.value.trim().toLowerCase()) })), box];
+    },
+  };
+  if (!SHEETS[tab]) tab = "";
+  return [head("API access", "Connect your own programs, such as a billing system, to the panel.", !tab && tok.length > 0 && add()),
+    parts("API access", "api", tab, [["", "Tokens", "key", tok.length], ["start", "Get started", "play"], ["reference", "All calls", "code"]]),
+    locked && h("div", { class: "note" }, t("Only the account owner can create or delete tokens.")), SHEETS[tab]()];
 });
 
 // ---- Branding ----
@@ -182,7 +196,7 @@ async function connectDrive(c) {
 }
 async function driveKey(replace) {
   const r = await dialog({ title: replace ? "Use an earlier recovery key" : "Show the recovery key", label: replace ? "Save key" : "Show key", text: replace ? "Needed on a new server, to open the backups an earlier server has put on Google Drive." : "Backups on Google Drive are encrypted. Without this key nobody can open them, not even you.", fields: [replace && { name: "key", label: "Recovery key", required: true }, { name: "current", label: "Your password", type: "password", generate: false, required: true, autocomplete: "current-password" }].filter(Boolean), submit: (v) => post("/cloud/key", v) });
-  if (r && !replace) await dialog({ title: "Recovery key", text: "Keep it outside this server, for example in a password manager.", body: [h("code", { class: "secret" }, r.key), h("p", { style: "margin-bottom:1rem" }, btn("Copy", () => copy(r.key), { icon: "file" }))] });
+  if (r && !replace) await dialog({ title: "Recovery key", text: "Keep it outside this server, for example in a password manager.", body: [h("code", { class: "secret" }, r.key), h("p", { style: "margin-bottom:1rem" }, btn("Copy", () => copyText(r.key), { icon: "copy" }))] });
   else if (r) toast("Recovery key saved");
 }
 page("drive", async () => {

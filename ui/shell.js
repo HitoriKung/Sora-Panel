@@ -40,7 +40,7 @@ function whereAmI() {
   const { out, path } = trail(), u = state.me?.user;
   document.querySelectorAll(".bar .where").forEach((c) => c.replaceChildren(icon(out.length > 1 ? "folder" : "home"), ...out.flatMap(([href, l], i) => [i > 0 && h("span", { class: "wsep", "aria-hidden": "true" }, "›"), href != null && i < out.length - 1 ? h("a", { href: "#/" + href }, l) : h("span", { "aria-current": i === out.length - 1 ? "page" : null }, l)].filter(Boolean))));
   document.querySelectorAll(".prompt").forEach((p) => p.replaceChildren(h("b", null, `${u?.username || "you"}@${brandName().toLowerCase().replace(/[^a-z0-9]+/g, "-")}`), ":", h("span", null, "~/" + path.join("/")), "$", h("i", { class: "caret", "aria-hidden": "true" })));
-  const n = document.querySelector("main table:not(.grid) tbody")?.children.length ?? document.querySelectorAll("main .card, main .app, main .plancard, main .dbcard").length;
+  const n = document.querySelector("main table:not(.grid) tbody")?.children.length ?? document.querySelectorAll("main .card, main .app, main .plancard, main .lrow, main .drow").length;
   document.querySelectorAll(".status").forEach((st) => st.replaceChildren(h("span", null, n ? t(n === 1 ? "1 item" : `${n} items`) : t("Ready")), h("span", { class: "gap" }), u && h("span", null, t(`Signed in as ${u.username}`)), h("span", null, t(Look.get().lang === "th" ? "ไทย" : "English"))));
 }
 const up = () => {

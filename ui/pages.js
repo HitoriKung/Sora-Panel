@@ -1,4 +1,4 @@
-import { state, h, t, icon, get, post, put, del, upload, size, count, limit, when, siteUrl, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, table, listPanel, panel, head, facts, staff, ownerCol, days, barChart, page, widget, wlist, letter, hueOf, every, go, refresh, beforeLeaving, values } from "./core.js";
+import { state, h, t, icon, get, post, put, del, upload, size, count, limit, when, siteUrl, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, table, listPanel, panel, head, facts, staff, ownerCol, days, barChart, page, widget, wlist, letter, hueOf, every, go, refresh, beforeLeaving, values, popup, parts, cells, copyText, listRow, quietList, face, stamp, clock, dayOf, moveTo } from "./core.js";
 import { action } from "./shell.js";
 import { github } from "./instance.js";
 import { health, maintenance, browseBackup, importBackup, placeImport } from "./care.js";
@@ -30,49 +30,62 @@ export function usage(u) {
 export const limitText = (l) => [l.cpu_pct > 0 && t(`${l.cpu_pct}% of the processor`), l.ram_mb > 0 && t(`${size(l.ram_mb * 1048576)} memory`)].filter(Boolean).join(", ");
 
 // ---- Email ----
-page("email", async () => {
-  const [x, doms] = await Promise.all([get("/mailboxes"), mainDomains()]);
-  const dom = { name: "domain_id", label: "Domain", type: "select", options: doms.map((d) => [d.id, d.name]) }, none = !doms.length;
+const more = (label, list) => btn(label, (e) => popup(e, list), { icon: "dots", iconOnly: true, class: "quiet" });
+page("email", async (tab = "") => {
+  const [x, doms] = await Promise.all([get("/mailboxes"), mainDomains()]), s = state.me.server, none = !doms.length;
+  const dom = { name: "domain_id", label: "Domain", type: "select", options: doms.map((d) => [d.id, d.name]) };
   const addBox = async () => { if (await dialog({ title: "Create mailbox", label: "Create mailbox", fields: [{ name: "local", label: "Name before the @", required: true, placeholder: "info" }, dom, { name: "password", label: "Password", type: "password", required: true }, { name: "quota_mb", label: "Mailbox size (MB)", type: "number", min: 1, max: 102400, value: 250 }], submit: (v) => post("/mailboxes", v) })) { toast("Mailbox created"); refresh(); } };
   const addFwd = async () => { if (await dialog({ title: "Add forwarder", label: "Add forwarder", fields: [{ name: "local", label: "Name before the @", required: true, placeholder: "sales" }, dom, { name: "dest", label: "Forward to", required: true, placeholder: "someone@example.com" }], submit: (v) => post("/aliases", v) })) { toast("Forwarder added"); refresh(); } };
   const edit = async (m) => { if (await dialog({ title: `${m.local}@${m.domain}`, fields: [{ name: "password", label: "New password", type: "password", hint: "Leave empty to keep the current one." }, { name: "quota_mb", label: "Mailbox size (MB)", type: "number", min: 1, max: 102400, value: m.quota_mb }], submit: (v) => put(`/mailboxes/${m.id}`, v) })) { toast("Mailbox updated"); refresh(); } };
-  const s = state.me.server;
+  const removeBox = async (m) => { if (await confirmDo(`Delete ${m.local}@${m.domain}?`, "All mail in this mailbox is deleted for good.", "Delete mailbox", () => del(`/mailboxes/${m.id}`), "Mailbox deleted")) refresh(); };
+  const removeFwd = async (a) => { if (await confirmDo("Delete this forwarder?", `${a.local}@${a.domain}`, "Delete", () => del(`/aliases/${a.id}`), "Forwarder deleted")) refresh(); };
+  const SHEETS = {
+    "": () => quietList(x.mailboxes, (m) => {
+      const a = `${m.local}@${m.domain}`, max = m.quota_mb * 1048576, pct = Math.min(100, (m.used * 100) / max);
+      return listRow({ href: `#/mail/${m.id}`, face: letter(a), name: a, sub: staff() && m.owner,
+        mid: h("div", { class: "quota" }, h("span", { class: "small muted num" }, t(`${size(m.used)} of ${size(max)}`)), h("div", { class: "bar" }, h("i", { class: pct >= 90 ? "high" : "", style: `width:${pct}%` }))),
+        state: m.unread ? h("span", { class: "cond busy" }, t(`${count(m.unread)} unread`)) : h("span", { class: "muted" }, t("Nothing unread")),
+        acts: more(`More for ${a}`, [["Open", "mail", () => go(`mail/${m.id}`)], s.webmail && ["Open in Roundcube", "link", () => roundcube(m.id)], ["Password and size", "key", () => edit(m)], 0, ["Delete", "trash", () => removeBox(m), { danger: true }]]) });
+    }, { find: (m) => `${m.local}@${m.domain} ${m.owner}`, empty: ["mail", "No mailboxes yet", none ? "Add a domain first, then create its mailboxes." : "Create an address such as info@example.com.", none ? h("a", { class: "btn main", href: "#/sites/new" }, icon("plus"), t("Add website")) : btn("Create mailbox", addBox, { class: "main", icon: "plus" })] }),
+    forwarders: () => quietList(x.aliases, (a) => listRow({ face: face("send"), name: `${a.local}@${a.domain}`, sub: staff() && a.owner, mid: [h("div", { class: "small muted" }, t("Forwards to")), h("div", { class: "oneline", title: a.dest }, a.dest)],
+      acts: quiet(`Delete forwarder ${a.local}@${a.domain}`, "trash", () => removeFwd(a)) }),
+    { find: (a) => `${a.local}@${a.domain} ${a.dest}`, empty: ["send", "No forwarders", "Pass mail for one address on to another.", btn("Add forwarder", addFwd, { class: "main", icon: "plus", disabled: none })] }),
+    setup: () => [
+      panel("Outlook, Thunderbird and phones", [cells([["Username", t("The full email address"), 1], ["Server", doms.length === 1 ? doms[0].name : t("The domain of the address"), doms.length !== 1], ["Incoming (IMAP)", `${s.imaps_port} · SSL/TLS`, 1], ["Outgoing (SMTP)", `${s.smtps_port} · SSL/TLS`, 1], ["Incoming (POP3)", `${s.pop3s_port} · SSL/TLS`, 1], ["Or outgoing", `${s.submission_port} · STARTTLS`, 1]]),
+        h("p", { class: "muted small after" }, t("IMAP keeps mail on the server, so every device shows the same. The domain needs a certificate from Let's Encrypt, otherwise mail programs show a warning."))]),
+      !none && mailRecords(doms)],
+  };
+  if (!SHEETS[tab]) tab = "";
   return [
-    head("Email", "Open a mailbox here, or add it to Outlook or a phone.", btn("Check mail records", () => mailCheck(doms), { icon: "shield", disabled: none }), btn("Set up a mail program", mailHelp, { icon: "gear", disabled: !x.mailboxes.length }), btn("Create mailbox", addBox, { class: "main", icon: "plus", disabled: none })),
-    none && h("div", { class: "note" }, t("Add a domain first, then create its mailboxes.")),
+    head("Email", "Open a mailbox here, or add it to Outlook or a phone.", tab === "forwarders" ? x.aliases.length > 0 && btn("Add forwarder", addFwd, { class: "main", icon: "plus" }) : tab === "" && x.mailboxes.length > 0 && btn("Create mailbox", addBox, { class: "main", icon: "plus" })),
     s.mail_way === "off" && h("div", { class: "note warn" }, state.me.user.role === "admin" ? [t("Mail to other servers cannot be sent yet. Mail between addresses on this server already works."), " ", link("#/mail-server", t("Set up sending"))] : t("Mail can be received and sent between addresses on this server. Sending to other servers is not set up yet.")),
-    listPanel("Mailboxes", x.mailboxes, [
-      { label: "Address", cell: (m) => link(`#/mail/${m.id}`, `${m.local}@${m.domain}`, "name") }, ...own(), { label: "Unread", num: 1, cell: (m) => count(m.unread) },
-      { label: "Used", num: 1, cell: (m) => t(`${size(m.used)} of ${size(m.quota_mb * 1048576)}`) },
-      { acts: 1, cell: (m) => [link(`#/mail/${m.id}`, t("Open"), "btn quiet"), s.webmail && quiet(`Open ${m.local}@${m.domain} in Roundcube`, "link", () => roundcube(m.id)), quiet(`Edit ${m.local}@${m.domain}`, "edit", () => edit(m)), quiet(`Delete ${m.local}@${m.domain}`, "trash", async () => { if (await confirmDo(`Delete ${m.local}@${m.domain}?`, "All mail in this mailbox is deleted for good.", "Delete mailbox", () => del(`/mailboxes/${m.id}`), "Mailbox deleted")) refresh(); }, 1)] },
-    ], { title: "No mailboxes yet", text: "Create an address such as info@example.com." }, { find: (m) => `${m.local}@${m.domain} ${m.owner}` }),
-    listPanel("Forwarders", x.aliases, [
-      { label: "Address", cell: (a) => h("span", { class: "name" }, `${a.local}@${a.domain}`) }, { label: "Forwards to", cell: (a) => a.dest }, ...own(),
-      { acts: 1, cell: (a) => quiet(`Delete forwarder ${a.local}@${a.domain}`, "trash", () => act(() => del(`/aliases/${a.id}`), "Forwarder deleted", refresh), 1) },
-    ], { title: "No forwarders", text: "Pass mail for one address on to another." }, { actions: btn("Add forwarder", addFwd, { icon: "plus", disabled: none }) }),
-  ];
+    parts("Email", "email", tab, [["", "Mailboxes", "mail", x.mailboxes.length], ["forwarders", "Forwarders", "send", x.aliases.length], ["setup", "Setup", "gear"]]),
+    SHEETS[tab]()];
 });
 /** Do the public DNS records let other servers trust mail from this domain? */
-async function mailCheck(doms, pick) {
-  const d = doms.find((x) => x.id === pick) || doms[0];
-  const out = h("div", { class: "mcheck" }, h("div", { class: "empty" }, t("Checking public DNS...")));
-  const sel = h("select", { "aria-label": t("Domain"), onchange: (e) => { document.querySelector("dialog[open]")?.close(); mailCheck(doms, Number(e.target.value)); } }, doms.map((x) => h("option", { value: x.id, selected: x.id === d.id }, x.name)));
+let checked = 0;
+function mailRecords(doms) {
   const WHAT = { mx: ["Mail exchanger (MX)", "Tells other servers where to deliver mail for this domain."], a: ["Mail server address", "Points the mail server name at this server."], spf: ["SPF", "Lists the servers allowed to send mail for this domain."], dkim: ["DKIM", "A signature that proves mail really came from this domain."], dmarc: ["DMARC", "Tells receivers what to do with mail that fails SPF and DKIM."] };
-  get(`/domains/${d.id}/mail-check`).then((r) => out.replaceChildren(
-    h("p", { class: "muted small" }, t(r.items.every((i) => i.ok) ? "Everything is in place. Mail from this domain should reach inboxes." : r.zone_here ? "Records marked as missing are already in this panel's DNS. If the domain uses other name servers, add them there. Changes can take a few hours to show." : "Add the missing records at the company that runs the DNS of this domain.")),
-    ...r.items.map((i) => h("div", { class: "mitem" + (i.ok ? " ok" : "") }, h("div", { class: "mi-h" }, i.ok ? tag("Found", "good") : tag("Missing", "warn"), h("b", null, t(WHAT[i.key][0])), h("span", { class: "muted small" }, t(WHAT[i.key][1]))),
-      !i.ok && facts([["Type", i.type], ["Name", i.name], ["Value", h("code", { class: "wrap" }, i.want)], i.found.length && ["Now", i.found.join(" | ")]].filter(Boolean)))))).catch((e) => out.replaceChildren(h("div", { class: "note warn" }, t(e.message))));
-  return dialog({ title: "Mail records", text: "Without these, Gmail and Outlook may reject mail or put it in spam.", wide: "wide", body: [h("label", { class: "field" }, h("span", { class: "label" }, t("Domain")), sel), out] });
+  const out = h("div", { class: "mcheck" });
+  const look = async (id) => {
+    checked = id;
+    out.replaceChildren(h("div", { class: "empty" }, t("Checking public DNS...")));
+    let l;
+    try {
+      const r = await get(`/domains/${id}/mail-check`);
+      l = [h("p", { class: "muted small" }, t(r.items.every((i) => i.ok) ? "Everything is in place. Mail from this domain should reach inboxes." : r.zone_here ? "Records marked as missing are already in this panel's DNS. If the domain uses other name servers, add them there. Changes can take a few hours to show." : "Add the missing records at the company that runs the DNS of this domain.")),
+        ...r.items.map((i) => h("div", { class: "mitem" + (i.ok ? " ok" : "") }, h("div", { class: "mi-h" }, i.ok ? tag("Found", "good") : tag("Missing", "warn"), h("b", null, t(WHAT[i.key][0])), h("span", { class: "muted small" }, t(WHAT[i.key][1]))),
+          !i.ok && facts([["Type", i.type], ["Name", i.name], ["Value", h("div", { class: "copyrow" }, h("code", { class: "wrap" }, i.want), quiet("Copy", "copy", () => copyText(i.want)))], i.found.length && ["Now", i.found.join(" | ")]].filter(Boolean))))];
+    } catch (e) { l = [h("div", { class: "note warn" }, t(e.message))]; }
+    if (checked === id) out.replaceChildren(...l);
+  };
+  const first = doms.find((d) => d.id === checked) || doms[0];
+  look(first.id);
+  return panel("Mail records", [h("p", { class: "muted", style: "margin-bottom:.8rem" }, t("Without these, Gmail and Outlook may reject mail or put it in spam.")), out],
+    doms.length > 1 ? h("select", { class: "short", "aria-label": t("Domain"), onchange: (e) => look(Number(e.target.value)) }, doms.map((x) => h("option", { value: x.id, selected: x.id === first.id }, x.name))) : h("span", { class: "muted" }, first.name));
 }
-/** Settings for Outlook, Thunderbird and phones. */
-function mailHelp() {
-  const s = state.me.server;
-  return dialog({ title: "Set up a mail program", text: "Outlook, Thunderbird, iPhone and Android ask for these settings.", body: [
-    facts([["Username", t("The full email address")], ["Server", t("The domain of the address, such as example.com")], ["Incoming (IMAP)", t(`Port ${s.imaps_port}, SSL/TLS`)], ["Incoming (POP3)", t(`Port ${s.pop3s_port}, SSL/TLS`)], ["Outgoing (SMTP)", t(`Port ${s.smtps_port}, SSL/TLS, with sign in`)], ["Or outgoing", t(`Port ${s.submission_port}, STARTTLS, with sign in`)]]),
-    h("p", { class: "muted small", style: "margin:1rem 0" }, t("IMAP keeps mail on the server, so every device shows the same. The domain needs a certificate from Let's Encrypt, otherwise mail programs show a warning."))] });
-}
-const FOLDERS = { inbox: "Inbox", sent: "Sent", trash: "Trash", drafts: "Drafts", junk: "Junk" };
-const mailView = { q: "", only: "", shown: 50 };
+const FOLDERS = { inbox: "Inbox", sent: "Sent", trash: "Trash", drafts: "Drafts", junk: "Junk" }, FICON = { inbox: "inbox", sent: "send", trash: "trash", drafts: "edit", junk: "warn" };
+const mailView = { q: "", only: "", shown: 50, top: 0 };
 /** Open Roundcube for a mailbox in a new tab. */
 async function roundcube(id) {
   const w = window.open("", "_blank"), r = await act(() => post(`/mailboxes/${id}/webmail`));
@@ -81,14 +94,16 @@ async function roundcube(id) {
   if (w) { w.opener = null; w.location.replace(url); } else location.href = url;
 }
 const fileData = (f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = no; r.readAsDataURL(f); });
-/** "Name <a@b.c>" stays, a bare "<a@b.c>" loses its brackets. */
-const who = (s = "") => s.replace(/^\s*<([^>]+)>\s*$/, "$1");
+/** "Anna <anna@b.c>" as [Anna, anna@b.c]. */
+const person = (s = "") => { const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(s); return m ? [m[1] || m[2], m[2]] : [s, s]; };
+/** Today the time, before that the day. */
+const brief = (s) => { const at = stamp(s), d = new Date(at * 1000); return dayOf(at) === t("Today") ? clock(at) : d.toLocaleDateString(document.documentElement.lang || "en", { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "2-digit" }); };
 const quote = (d) => `\n\n${t(`On ${when(d.date)}, ${d.from} wrote:`)}\n${(d.text || "").split("\n").map((l) => "> " + l).join("\n")}`;
-page("mail", async (id, folder = "inbox") => {
+page("mail", async (id, folder = "inbox", msg) => {
   const v = mailView;
-  if (v.box !== id + "/" + folder) Object.assign(v, { box: id + "/" + folder, q: "", only: "", shown: 50 });
+  if (v.box !== id + "/" + folder) Object.assign(v, { box: id + "/" + folder, q: "", only: "", shown: 50, top: 0 });
   const qs = new URLSearchParams({ folder, q: v.q, limit: v.shown, ...(v.only ? { [v.only]: 1 } : {}) });
-  const x = await get(`/mailboxes/${id}/messages?${qs}`), view = h("section", { class: "panel mview" }, h("div", { class: "empty" }, icon("mail"), t("Choose a message to read it.")));
+  const x = await get(`/mailboxes/${id}/messages?${qs}`), view = h("article", { class: "mview" });
   const label = (f) => t(FOLDERS[f.name.toLowerCase()]) || f.name, now = String(x.folder).toLowerCase(), trash = now === "trash", sent = now === "sent", drafts = now === "drafts";
   const compose = async (o = {}) => {
     const files = [], chips = h("div", { class: "attl" }), more = !!(o.cc || o.bcc);
@@ -112,52 +127,77 @@ page("mail", async (id, folder = "inbox") => {
       submit: (v2) => body(v2, false), after: h("div", { class: "row attrow" }, btn("Attach files", () => pick.click(), { class: "quiet", icon: "clip" }), pick, save, chips) });
     if (r) { toast(r.warning ? `Some recipients failed: ${r.warning}` : "Message sent", !!r.warning); refresh(); }
   };
-  const open = async (m, b) => {
-    list.querySelectorAll(".pick").forEach((p) => p.setAttribute("aria-pressed", p === b));
-    if (b.classList.contains("unread")) {
+  const here = `#/mail/${id}/${encodeURIComponent(folder)}`, narrow = () => matchMedia("(max-width: 800px)").matches;
+  /** Close the message and draw the list again. */
+  const shut = () => { moveTo(here, true); return refresh(); };
+  const blank = () => view.replaceChildren(h("div", { class: "mnone" }, face("mail"), h("p", { class: "muted" }, t("Choose a message to read it."))));
+  const open = async (mid, again) => {
+    if (!again) moveTo(`${here}/${mid}`, !narrow());
+    list.querySelectorAll(".mrow").forEach((r) => r.classList.toggle("on", r.dataset.id === String(mid)));
+    shell.classList.add("reading");
+    let d;
+    try { d = await get(`/messages/${mid}`); } catch (e) { toast(e.message, true); moveTo(here, true); shell.classList.remove("reading"); return blank(); }
+    const b = list.querySelector(`.mrow.unread[data-id="${Number(mid)}"]`);
+    if (b) {
       b.classList.remove("unread");
-      const left = document.querySelector(".tabs [aria-current] .badge");
-      if (left) { const n = Number(left.textContent) - 1; n > 0 ? (left.textContent = n) : left.remove(); }
+      const left = shell.querySelector(".mfolders [aria-current] .tabn");
+      if (left) { const n = Number(left.textContent.replace(/\D/g, "")) - 1; n > 0 ? (left.textContent = count(n)) : left.remove(); }
     }
-    try {
-      const d = await get(`/messages/${m.id}`);
-      const addr = (/<([^>]+)>/.exec(d.from) || [0, d.from])[1], subj = (p) => (new RegExp(`^${p}:`, "i").test(d.subject) ? d.subject : `${p}: ${d.subject || ""}`);
-      const others = [...String(d.to).split(/,\s*/), ...d.cc].filter((a) => a && a.toLowerCase() !== x.address.toLowerCase());
-      const move = h("select", { "aria-label": t("Move to folder"), onchange: (e) => e.target.value && act(() => put(`/messages/${m.id}`, { folder: e.target.value }), "Message moved", refresh) }, h("option", { value: "" }, t("Move to folder")), x.folders.filter((f) => String(f.id) !== String(x.folder)).map((f) => h("option", { value: f.id }, label(f))));
-      const star = quiet(d.flagged ? "Remove star" : "Star", "star", async () => { if (await act(() => put(`/messages/${m.id}`, { flagged: !d.flagged }))) refresh(); });
-      if (d.flagged) star.classList.add("on");
-      view.replaceChildren(h("header", { class: "mhead" }, h("h2", null, d.subject || t("(no subject)")), h("div", { class: "row mtools" },
+    const [name, addr] = person(d.from), subj = (p) => (new RegExp(`^${p}:`, "i").test(d.subject) ? d.subject : `${p}: ${d.subject || ""}`);
+    const others = [...String(d.to).split(/,\s*/), ...d.cc].filter((a) => a && a.toLowerCase() !== x.address.toLowerCase());
+    const star = quiet(d.flagged ? "Remove star" : "Star", "star", async () => { if (await act(() => put(`/messages/${mid}`, { flagged: !d.flagged }))) refresh(); });
+    if (d.flagged) star.classList.add("on");
+    const bin = async () => {
+      if (!trash && !drafts) return (await act(() => del(`/messages/${mid}`), "Message moved to the trash")) && shut();
+      if (await confirmDo("Delete this message?", "It cannot be brought back.", "Delete message", () => del(`/messages/${mid}`), "Message deleted")) shut();
+    };
+    const move = async (to) => { if (await act(() => put(`/messages/${mid}`, { folder: to }), "Message moved")) shut(); };
+    view.replaceChildren(
+      h("div", { class: "mtools" }, h("a", { class: "btn quiet mback", href: here, "aria-label": t("Back to the list"), title: t("Back to the list") }, icon("back")),
         drafts ? btn("Edit draft", () => compose({ title: "Edit draft", to: d.to, cc: d.cc.join(", "), bcc: d.bcc.join(", "), subject: d.subject, text: d.text, draft_id: d.id }), { class: "main", icon: "edit" })
           : [btn("Reply", () => compose({ title: "Reply", to: d.reply_to[0] || addr, subject: subj("Re"), text: quote(d), reply: d.id }), { icon: "reply" }),
-            others.length > 0 && !sent && btn("Reply all", () => compose({ title: "Reply all", to: d.reply_to[0] || addr, cc: others.join(", "), subject: subj("Re"), text: quote(d), reply: d.id })),
-            btn("Forward", () => compose({ title: "Forward", subject: subj("Fwd"), text: `\n\n${t("---------- Forwarded message ----------")}\n${t("From")}: ${d.from}\n${t("Date")}: ${when(d.date)}\n${t("Subject")}: ${d.subject}\n${t("To")}: ${d.to}\n\n${d.text}` }))],
-        star, quiet("Mark as unread", "mail", async () => { if (await act(() => put(`/messages/${m.id}`, { seen: false }))) refresh(); }),
-        h("div", null, move),
-        quiet(trash || drafts ? "Delete for good" : "Delete", "trash", async () => {
-          if (!trash && !drafts) return act(() => del(`/messages/${m.id}`), "Message moved to the trash", refresh);
-          if (await confirmDo("Delete this message?", "It cannot be brought back.", "Delete message", () => del(`/messages/${m.id}`), "Message deleted")) refresh();
-        }, 1))),
-      h("div", { class: "body" }, facts([["From", who(d.from)], ["To", d.to], d.cc.length && ["Cc", d.cc.join(", ")], d.bcc.length && ["Bcc", d.bcc.join(", ")], ["Date", when(d.date)], d.attachments.length && ["Attachments", h("div", { class: "attl" }, d.attachments.map((a, i) => h("a", { class: "attc", href: `/api/messages/${m.id}/attachment/${i}` }, icon("down"), `${a.name} `, h("span", { class: "muted" }, size(a.size)))))]].filter(Boolean)), h("div", { style: "margin-top:1.2rem" },
+            btn("Forward", () => compose({ title: "Forward", subject: subj("Fwd"), text: `\n\n${t("---------- Forwarded message ----------")}\n${t("From")}: ${d.from}\n${t("Date")}: ${when(d.date)}\n${t("Subject")}: ${d.subject}\n${t("To")}: ${d.to}\n\n${d.text}` }), { icon: "send" })],
+        h("span", { class: "gap" }), star, quiet(trash || drafts ? "Delete for good" : "Delete", "trash", bin),
+        more("More", [!drafts && !sent && others.length > 0 && ["Reply all", "reply", () => compose({ title: "Reply all", to: d.reply_to[0] || addr, cc: others.join(", "), subject: subj("Re"), text: quote(d), reply: d.id })],
+          ["Mark as unread", "mail", async () => { if (await act(() => put(`/messages/${mid}`, { seen: false }))) shut(); }], 0,
+          ...x.folders.filter((f) => String(f.id) !== String(x.folder)).map((f) => [t(`Move to ${label(f)}`), FICON[f.name.toLowerCase()] || "folder", () => move(f.id)])])),
+      h("div", { class: "mpaper" }, h("h2", null, d.subject || t("(no subject)")),
+        h("div", { class: "mperson" }, letter(name), h("div", null, h("b", null, name), name !== addr && h("span", { class: "muted small" }, " ", addr),
+          h("div", { class: "small muted" }, t("To"), " ", d.to || t("(nobody yet)"), d.cc.length > 0 && [" · ", t("Cc"), " ", d.cc.join(", ")], d.bcc.length > 0 && [" · ", t("Bcc"), " ", d.bcc.join(", ")])), h("time", { class: "small muted" }, when(d.date))),
+        d.attachments.length > 0 && h("div", { class: "attl" }, d.attachments.map((a, i) => h("a", { class: "attc", href: `/api/messages/${mid}/attachment/${i}` }, icon("clip"), h("span", null, a.name), h("span", { class: "muted" }, size(a.size))))),
         // sandboxed without scripts or same-origin access; remote pictures are blocked by the panel's CSP
-        d.html ? h("iframe", { sandbox: "", title: t("Message"), srcdoc: d.html }) : h("div", { class: "text" }, d.text))));
-      if (matchMedia("(max-width: 900px)").matches) view.scrollIntoView({ behavior: "smooth" });
-    } catch (e) { toast(e.message, true); }
+        d.html ? h("iframe", { sandbox: "", title: t("Message"), srcdoc: d.html }) : h("div", { class: "text" }, d.text)));
+    if (narrow() && !again) scrollTo(0, 0);
   };
-  const row = (m) => h("div", { class: "mrow" },
-    h("button", { type: "button", class: "pick" + (m.seen ? "" : " unread"), "aria-pressed": "false", onclick: (e) => open(m, e.currentTarget) },
-      h("span", { class: "mfrom" }, sent || drafts ? t(`To ${m.rcpt || "(nobody yet)"}`) : who(m.sender), h("span", { class: "small muted" }, when(m.created_at))),
-      h("b", null, m.answered ? h("span", { class: "muted", title: t("Replied") }, "↩ ") : null, m.subject || t("(no subject)")), h("span", { class: "small muted" }, size(m.size))),
-    h("button", { type: "button", class: "mstar" + (m.flagged ? " on" : ""), "aria-label": t(m.flagged ? "Remove star" : "Star"), "aria-pressed": String(!!m.flagged), onclick: async () => { if (await act(() => put(`/messages/${m.id}`, { flagged: !m.flagged }))) refresh(); } }, icon("star")));
-  const list = h("div", { class: "list" }, x.messages.length ? [x.messages.map(row), x.total > x.messages.length && h("div", { class: "more" }, btn(`Show more (${x.total - x.messages.length} left)`, () => { v.shown += 50; refresh(); }, { class: "quiet" }))]
-    : h("div", { class: "empty" }, t(v.q || v.only ? "Nothing matches." : "No mail in this folder.")));
+  const row = (m) => {
+    const [name] = sent || drafts ? [m.rcpt || t("(nobody yet)")] : person(m.sender);
+    return h("div", { class: "mrow" + (m.seen ? "" : " unread"), "data-id": m.id },
+      h("button", { type: "button", class: "mopen", onclick: () => open(m.id) }, letter(name), h("span", { class: "mtext" },
+        h("span", { class: "mtop" }, h("span", { class: "mname oneline" }, name), h("time", { class: "small muted", title: when(m.created_at) }, brief(m.created_at))),
+        h("span", { class: "msub oneline" }, !m.seen && h("span", { class: "sr" }, t("Unread"), " "), m.answered ? h("span", { class: "muted", title: t("Replied") }, "↩ ") : null, m.subject || t("(no subject)")))),
+      h("button", { type: "button", class: "mstar" + (m.flagged ? " on" : ""), "aria-label": t(m.flagged ? "Remove star" : "Star"), "aria-pressed": String(!!m.flagged), onclick: async () => { if (await act(() => put(`/messages/${m.id}`, { flagged: !m.flagged }))) refresh(); } }, icon("star")));
+  };
+  const list = h("div", { class: "mrows", onscroll: () => { v.top = list.scrollTop; } }, x.messages.length ? [x.messages.map(row), x.total > x.messages.length && h("div", { class: "more" }, btn(`Show more (${x.total - x.messages.length} left)`, () => { v.shown += 50; refresh(); }, { class: "quiet" }))]
+    : h("div", { class: "mnone" }, face(v.q || v.only ? "search" : "inbox"), h("p", { class: "muted" }, t(v.q || v.only ? "Nothing matches." : "No mail in this folder."))));
   let timer;
-  const find = h("label", { class: "find" }, h("span", { class: "sr" }, t("Search mail")), h("input", { type: "search", placeholder: t("Search mail"), value: v.q, oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { v.q = e.target.value.trim(); v.shown = 50; refresh(); }, 350); } }));
-  const chip = (k, l) => h("button", { type: "button", class: "chip", "aria-pressed": String(v.only === k), onclick: () => { v.only = k; v.shown = 50; refresh(); } }, t(l));
+  const search = async (e) => {
+    v.q = e.target.value.trim(); v.shown = 50; v.top = 0;
+    await refresh();
+    const i = document.querySelector(".mbar input"); // the page was drawn again: keep typing where it was
+    if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  };
+  const find = h("label", { class: "find" }, h("span", { class: "sr" }, t("Search mail")), h("input", { type: "search", placeholder: t("Search mail"), value: v.q, oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => search(e), 350); } }));
+  const only = h("div", { class: "seg", role: "group", "aria-label": t("Show") }, [["", "All"], ["unread", "Unread"], ["flagged", "Starred"]].map(([k, l]) => h("button", { type: "button", "aria-pressed": String(v.only === k), onclick: () => { v.only = k; v.shown = 50; v.top = 0; refresh(); } }, t(l))));
   const unread = x.folders.find((f) => String(f.id) === String(x.folder))?.unread || 0;
-  return [back("#/email", "Email"), head(x.address, null, state.me.server.webmail && btn("Open in Roundcube", () => roundcube(id), { icon: "link" }), btn("Reload", refresh, { icon: "redo" }), btn("New message", () => compose(), { class: "main", icon: "edit" })),
-    h("nav", { class: "tabs", "aria-label": t("Mail folder") }, x.folders.map((f) => h("a", { href: `#/mail/${id}/${encodeURIComponent(f.id)}`, "aria-current": String(f.id) === String(x.folder) ? "page" : null }, label(f), f.unread > 0 && h("b", { class: "badge" }, count(f.unread))))),
-    h("div", { class: "split mail" }, h("section", { class: "panel mlist" }, h("div", { class: "mbar" }, find, h("div", { class: "chips" }, chip("", "All"), chip("unread", "Unread"), chip("flagged", "Starred")),
-      unread > 0 && quiet("Mark all as read", "check", () => act(() => post(`/mailboxes/${id}/read`, { folder: x.folder }), "All marked as read", refresh))), list), view)];
+  const shell = h("section", { class: "panel mailbox" },
+    h("div", { class: "mside" }, btn("New message", () => compose(), { class: "main", icon: "edit" }),
+      h("nav", { class: "mfolders", "aria-label": t("Mail folder") }, x.folders.map((f) => h("a", { href: `#/mail/${id}/${encodeURIComponent(f.id)}`, "aria-current": String(f.id) === String(x.folder) ? "page" : null }, icon(FICON[f.name.toLowerCase()] || "folder"), h("span", null, label(f)), f.unread > 0 && h("b", { class: "tabn num" }, count(f.unread)))))),
+    h("div", { class: "mlist" }, h("div", { class: "mbar" }, find, h("div", { class: "mshow" }, only, unread > 0 && quiet("Mark all as read", "check", () => act(() => post(`/mailboxes/${id}/read`, { folder: x.folder }), "All marked as read", refresh)))), list),
+    view);
+  blank();
+  if (msg) await open(msg, true);
+  requestAnimationFrame(() => { list.scrollTop = v.top; });
+  return [back("#/email", "Email"), head(x.address, null, state.me.server.webmail && btn("Open in Roundcube", () => roundcube(id), { icon: "link" }), quiet("Reload", "redo", refresh)), shell];
 });
 
 // ---- DNS ----
@@ -174,19 +214,37 @@ page("dns", async (id) => {
     ];
     if (await dialog({ title: r ? "Edit record" : "Add record", label: r ? "Save" : "Add record", fields, submit: (v) => (r ? put(`/dns/${r.id}`, v) : post(`/domains/${cur.id}/dns`, v)) })) { toast("DNS zone updated"); refresh(); }
   };
-  const pick = h("select", { "aria-label": t("Domain"), onchange: (e) => go(`dns/${e.target.value}`) }, doms.map((d) => h("option", { value: d.id }, d.name)));
+  const pick = h("select", { class: "short", "aria-label": t("Domain"), onchange: (e) => go(`dns/${e.target.value}`) }, doms.map((d) => h("option", { value: d.id }, d.name)));
   pick.value = cur.id;
+  const ORDER = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA"], rows = [...z.records].sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || (b.name === "@") - (a.name === "@") || a.name.localeCompare(b.name));
+  const kinds = ORDER.filter((k) => rows.some((r) => r.type === k)), v = zoneView;
+  if (v.id !== cur.id) Object.assign(v, { id: cur.id, type: "", q: "" });
+  if (!kinds.includes(v.type)) v.type = "";
+  const reset = async () => { if (await confirmDo("Restore the default records?", "Every record in this zone is replaced, including the ones you added.", "Replace all records", () => post(`/domains/${cur.id}/dns/reset`), "Default records restored")) refresh(); };
+  const remove = async (r) => { if (await confirmDo(`Delete this ${r.type} record?`, `${r.name}: ${r.value}`, "Delete record", () => del(`/dns/${r.id}`), "Record deleted")) refresh(); };
+  const life = (s) => (s % 86400 === 0 ? `${s / 86400} d` : s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
+  const body = h("div"), types = h("div", { class: "toggles", role: "group", "aria-label": t("Type") });
+  const draw = () => {
+    types.replaceChildren(...["", ...kinds].map((k) => h("button", { type: "button", class: "toggle", "aria-pressed": String(v.type === k), onclick: () => { v.type = k; draw(); } }, k || t("All"))));
+    const l = rows.filter((r) => (!v.type || r.type === v.type) && `${r.name} ${r.type} ${r.value}`.toLowerCase().includes(v.q.toLowerCase()));
+    body.replaceChildren(...(l.length ? l.map((r) => h("div", { class: "drow", onclick: (e) => e.target.closest("button") || String(getSelection()) || edit(r) },
+      h("span", { class: "dtype" }, r.type),
+      h("div", { class: "dname" }, h("b", null, r.name === "@" ? z.domain : r.name), r.name !== "@" && h("span", { class: "muted" }, "." + z.domain)),
+      h("div", { class: "dvalue" }, (r.type === "MX" || r.type === "SRV") && h("span", { class: "tag plain", title: t("Priority") }, r.prio), h("code", { title: r.value }, r.value)),
+      h("span", { class: "dttl small muted num", title: t("TTL (seconds)") + ": " + r.ttl }, t(life(r.ttl))),
+      h("div", { class: "lacts" }, quiet("Copy value", "copy", () => copyText(r.value)), more(`More for ${r.type} ${r.name}`, [["Edit", "edit", () => edit(r)], 0, ["Delete", "trash", () => remove(r), { danger: true }]]))))
+      : [h("div", { class: "empty" }, h("b", null, t(rows.length ? "Nothing matches" : "This zone is empty")), t(rows.length ? "Try a shorter search." : "Restore the defaults or add records one by one."))]));
+  };
+  draw();
   return [
-    head("DNS", s.ns1 ? `Set the name servers at your registrar to ${[s.ns1, s.ns2].filter(Boolean).join(" and ")}.` : "The name servers of this server are not configured yet.", h("div", null, pick)),
-    listPanel(z.domain, z.records, [
-      { label: "Name", cell: (r) => h("span", { class: "name" }, r.name) }, { label: "Type", cell: (r) => tag(r.type, "plain") },
-      { label: "Value", cell: (r) => h("code", { style: "overflow-wrap:anywhere" }, (r.type === "MX" || r.type === "SRV" ? `${r.prio} ` : "") + r.value) }, { label: "TTL", num: 1, cell: (r) => r.ttl },
-      { acts: 1, cell: (r) => [quiet(`Edit ${r.type} record ${r.name}`, "edit", () => edit(r)), quiet(`Delete ${r.type} record ${r.name}`, "trash", async () => { if (await confirmDo(`Delete this ${r.type} record?`, `${r.name}: ${r.value}`, "Delete record", () => del(`/dns/${r.id}`), "Record deleted")) refresh(); }, 1)] },
-    ], { title: "This zone is empty", text: "Restore the defaults or add records one by one." }, { find: (r) => `${r.name} ${r.type} ${r.value}`, actions: [
-      btn("Restore defaults", async () => { if (await confirmDo("Restore the default records?", "Every record in this zone is replaced, including the ones you added.", "Replace all records", () => post(`/domains/${cur.id}/dns/reset`), "Default records restored")) refresh(); }),
-      btn("Add record", () => edit(), { class: "main", icon: "plus" })] }),
+    head("DNS", "Where the names of your domain point to.", doms.length > 1 && pick, btn("Add record", () => edit(), { class: "main", icon: "plus" })),
+    h("section", { class: "panel nsbar" }, h("div", { class: "setwhat" }, h("b", null, t("Name servers")), h("p", { class: "small muted" }, t(s.ns1 ? "Enter these at the company where you bought the domain." : "The name servers of this server are not configured yet."))), s.ns1 && cells([["First", s.ns1], s.ns2 && ["Second", s.ns2]])),
+    h("section", { class: "panel nbox" }, h("div", { class: "ntools" }, types, h("div", { class: "row" },
+      rows.length > 6 && h("label", { class: "find" }, h("span", { class: "sr" }, t("Search")), h("input", { type: "search", placeholder: t("Search"), value: v.q, oninput: (e) => { v.q = e.target.value.trim(); draw(); } })),
+      more("More", [["Restore defaults", "undo", reset]]))), body),
   ];
 });
+const zoneView = { id: 0, type: "", q: "" };
 
 // ---- FTP ----
 page("ftp", async () => {
@@ -196,10 +254,12 @@ page("ftp", async () => {
     if (await dialog({ title: f ? f.username : "Create FTP account", label: f ? "Save" : "Create account", fields: [...owner, !f && { name: "username", label: "Username", prefix: staff() ? "account_" : `${state.me.user.username}_`, required: true },
       { name: "password", label: f ? "New password" : "Password", type: "password", required: !f, hint: f ? "Leave empty to keep the current one." : null }, { name: "path", label: "Folder", value: f?.path ?? "", placeholder: "domains/example.com/public_html", hint: "The account cannot leave this folder. Leave empty for all files." }].filter(Boolean), submit: (v) => (f ? put(`/ftp/${f.id}`, v) : post("/ftp", v)) })) { toast(f ? "FTP account updated" : "FTP account created"); refresh(); }
   };
-  return [head("FTP accounts", "Upload and manage the files of your websites with an FTP program.", btn("Create account", () => edit(), { class: "main", icon: "plus" })),
-    listPanel("All accounts", rows, [{ label: "Username", cell: (f) => h("span", { class: "name" }, f.username) }, ...own(), { label: "Folder", cell: (f) => h("code", null, "/" + f.path) },
-      { acts: 1, cell: (f) => [quiet(`Connection details of ${f.username}`, "key", () => details(`Connection details of ${f.username}`, [["Server", s.ip || location.hostname], ["Port", s.ftp_port], ["Username", f.username], ["Encryption", t("Explicit FTP over TLS")]])), quiet(`Edit ${f.username}`, "edit", () => edit(f)), quiet(`Delete ${f.username}`, "trash", async () => { if (await confirmDo(`Delete ${f.username}?`, "The files stay in place. Only this login is removed.", "Delete account", () => del(`/ftp/${f.id}`), "FTP account deleted")) refresh(); }, 1)] }],
-    { title: "No FTP accounts yet", text: "Create one to upload files with a program such as FileZilla." }, { find: (f) => f.username })];
+  const remove = async (f) => { if (await confirmDo(`Delete ${f.username}?`, "The files stay in place. Only this login is removed.", "Delete account", () => del(`/ftp/${f.id}`), "FTP account deleted")) refresh(); };
+  return [head("FTP accounts", "Upload and manage the files of your websites with an FTP program.", rows.length > 0 && btn("Create account", () => edit(), { class: "main", icon: "plus" })),
+    h("section", { class: "panel nsbar" }, h("div", { class: "setwhat" }, h("b", null, t("Connection details")), h("p", { class: "small muted" }, t("Enter these in your FTP program, such as FileZilla."))), cells([["Server", s.ip || location.hostname], ["Port", s.ftp_port], ["Encryption", t("Explicit FTP over TLS"), 1]])),
+    quietList(rows, (f) => listRow({ open: () => edit(f), face: face("ftp"), name: f.username, sub: staff() && f.owner, mid: [h("div", { class: "small muted" }, t("Folder")), h("div", { class: "oneline", title: "/" + f.path }, f.path ? "/" + f.path : t("All files of the account"))],
+      acts: [quiet("Copy username", "copy", () => copyText(f.username)), more(`More for ${f.username}`, [["Password and folder", "key", () => edit(f)], 0, ["Delete", "trash", () => remove(f), { danger: true }]])] }),
+    { find: (f) => f.username + " " + f.path, empty: ["ftp", "No FTP accounts yet", "Create one to upload files with a program such as FileZilla.", btn("Create account", () => edit(), { class: "main", icon: "plus" })] })];
 });
 
 // ---- Backups ----

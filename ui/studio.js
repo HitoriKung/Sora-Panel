@@ -1,6 +1,6 @@
 // Databases: a list of them, and a workspace for each with a table editor, an SQL editor and everything needed to connect.
-import { state, h, t, icon, get, post, put, del, upload, size, count, toast, act, btn, quiet, tag, dialog, confirmDo, facts, staff, head, page, go, refresh, popup, field, values } from "./core.js";
-import { ownerField, details } from "./pages.js";
+import { state, h, t, icon, get, post, put, del, upload, size, count, toast, act, btn, quiet, tag, dialog, confirmDo, staff, head, page, go, refresh, popup, field, values, quietList, listRow, face, cells, copyText } from "./core.js";
+import { ownerField } from "./pages.js";
 import { editor } from "./editor.js";
 import { choice } from "./dash.js";
 
@@ -9,16 +9,15 @@ const str = (s) => "'" + String(s).replaceAll("\\", "\\\\").replaceAll("'", "''"
 const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); } catch { return null; } };
 
 // ---- The list ----
-const pma = (d, installed, cls = "") => {
-  if (!installed) return state.me.user.role === "admin" && btn("phpMyAdmin", async () => { if (await dialog({ title: "phpMyAdmin is not installed yet", text: "Install it once and every account can open its databases with this button.", label: "Go to the installer", submit: async () => true })) go("software"); }, { class: cls, icon: "link" });
-  return btn("phpMyAdmin", async () => {
-    // The tab opens during the click, otherwise the browser blocks it as a pop-up.
-    const w = window.open("", "_blank"), r = await act(() => post(`/databases/${d.id}/phpmyadmin`));
-    if (!r) return w?.close();
-    const url = `${r.tls ? "https:" : "http:"}//${location.hostname}:${r.port}${r.path}`;
-    if (w) { w.opener = null; w.location.replace(url); } else location.href = url;
-  }, { class: cls, icon: "link" });
+const openPma = async (d, installed) => {
+  if (!installed) { if (await dialog({ title: "phpMyAdmin is not installed yet", text: "Install it once and every account can open its databases with this button.", label: "Go to the installer", submit: async () => true })) go("software"); return; }
+  // The tab opens during the click, otherwise the browser blocks it as a pop-up.
+  const w = window.open("", "_blank"), r = await act(() => post(`/databases/${d.id}/phpmyadmin`));
+  if (!r) return w?.close();
+  const url = `${r.tls ? "https:" : "http:"}//${location.hostname}:${r.port}${r.path}`;
+  if (w) { w.opener = null; w.location.replace(url); } else location.href = url;
 };
+const hasPma = (installed) => installed || state.me.user.role === "admin";
 const exportLink = (d) => h("a", { href: `/api/databases/${d.id}/export` }).click();
 const importDb = (d, then = refresh) => { const i = h("input", { type: "file", accept: ".sql", onchange: async () => { const f = i.files[0]; if (f && (await confirmDo(`Import ${f.name}?`, `Tables with the same name in ${d.name} are replaced.`, "Import", () => upload(`/databases/${d.id}/import`, [f]), "Import finished"))) then(); } }); i.click(); };
 const removeDb = async (d, then) => { if (await confirmDo(`Delete ${d.name}?`, "All tables and data in this database are deleted for good.", "Delete database", () => del(`/databases/${d.id}`), "Database deleted")) then(); };
@@ -33,18 +32,14 @@ page("databases", async () => {
       { name: "password", label: "Password for this user", type: "password", required: true, hint: "At least 10 characters. Keep a copy: the panel cannot show it again." }], submit: (v) => post("/databases", v) });
     if (r) { toast(`${r.name} was created`); go(`db/${r.id}`); }
   };
-  const card = (d) => h("article", { class: "dbcard" },
-    h("a", { class: "dbopen", href: `#/db/${d.id}` }, h("span", { class: "flag" }, icon("db")), h("span", null, h("b", null, d.name), h("small", { class: "muted" }, staff() ? d.owner : t(d.users.length === 1 ? "1 user" : `${d.users.length} users`)))),
-    h("div", { class: "dbnums" }, h("span", null, h("b", { class: "num" }, count(d.tables)), t("Tables")), h("span", null, h("b", { class: "num" }, size(d.size)), t("Size"))),
-    h("footer", null, h("a", { class: "btn", href: `#/db/${d.id}` }, icon("table"), t("Open")), x.running && pma(d, x.phpmyadmin), h("span", { class: "gap" }),
-      h("button", { type: "button", class: "btn quiet", "aria-label": t(`More for ${d.name}`), onclick: (e) => popup(e, [["Connection details", "key", () => details(`Connection details of ${d.name}`, connect(d, x))], ["Export as SQL", "down", () => exportLink(d)], ["Import an SQL file", "up", () => importDb(d)], 0, ["Delete", "trash", () => removeDb(d, refresh), { danger: 1 }]]) }, icon("dots"))));
-  const grid = h("div", { class: "dbs" }), draw = (w = "") => { const l = x.databases.filter((d) => (d.name + " " + d.owner).toLowerCase().includes(w)); grid.replaceChildren(...(l.length ? l.map(card) : [h("div", { class: "panel empty" }, h("b", null, t(w ? "Nothing matches" : "No databases yet")), t(w ? "Try a shorter search." : "Create one for WordPress or your own PHP application."))])); };
-  draw();
+  const row = (d) => listRow({ href: `#/db/${d.id}`, face: face("db"), name: d.name, sub: staff() && d.owner,
+    mid: [t(d.tables === 1 ? "1 table" : `${count(d.tables)} tables`), h("div", { class: "small muted num" }, size(d.size))],
+    state: h("span", { class: "muted" }, t(d.users.length === 1 ? "1 user" : `${d.users.length} users`)),
+    acts: [x.running && hasPma(x.phpmyadmin) && quiet("Open phpMyAdmin", "link", () => openPma(d, x.phpmyadmin)), btn(`More for ${d.name}`, (e) => popup(e, [["Open", "table", () => go(`db/${d.id}`)], ["SQL editor", "code", () => go(`db/${d.id}/sql`)], ["Connection details", "key", () => go(`db/${d.id}/connect`)], 0, ["Export as SQL", "down", () => exportLink(d)], ["Import an SQL file", "up", () => importDb(d)], 0, ["Delete", "trash", () => removeDb(d, refresh), { danger: 1 }]]), { icon: "dots", iconOnly: true, class: "quiet" })] });
   return [
-    head("Databases", "Create databases for your websites, look into their tables and choose who can use them.", btn("Create database", add, { class: "main", icon: "plus", disabled: !x.running })),
+    head("Databases", "Look into your tables and choose who can use them.", x.databases.length > 0 && btn("Create database", add, { class: "main", icon: "plus", disabled: !x.running })),
     !x.running && h("div", { class: "note warn" }, state.me.user.role === "admin" ? [t("The database server is not running."), " ", h("a", { href: "#/software" }, t("Install MariaDB")), " ", h("a", { href: "#/services" }, t("Check the services"))] : t("The database server is not running. Please contact your hosting provider.")),
-    x.databases.length > 6 && h("label", { class: "find cardfind" }, h("span", { class: "sr" }, t("Search")), icon("search"), h("input", { type: "search", placeholder: t("Search"), oninput: (e) => draw(e.target.value.trim().toLowerCase()) })),
-    grid];
+    quietList(x.databases, row, { find: (d) => d.name + " " + d.owner, empty: ["db", "No databases yet", "Create one for WordPress or your own PHP application.", btn("Create database", add, { class: "main", icon: "plus", disabled: !x.running })] })];
 });
 
 // ---- Columns ----
@@ -119,7 +114,7 @@ page("db", async (id, part = "", name = "") => {
       side.replaceChildren(h("header", null, h("h2", null, t("Tables")), btn("New table", createTable, { class: "quiet", icon: "plus", iconOnly: true })), h("label", { class: "stu-find" }, h("span", { class: "sr" }, t("Find a table")), icon("search"), h("input", { type: "search", placeholder: t("Find a table"), value: want, oninput: (e) => { want = e.target.value.trim().toLowerCase(); drawNames(); } })), names);
       drawNames();
     } else if (part === "sql") savedList(); else side.replaceChildren();
-    stu.classList.toggle("noside", !me.side || part === "connect");
+    stu.classList.toggle("noside", part === "connect" || (part === "sql" ? !me.side : innerWidth <= 800 || !tables.length)); // on a phone the overview is the list of tables
   }
   const dropTable = async (x) => { if (await confirmDo(`Delete table ${x.name}?`, "The table and all rows in it are deleted for good.", "Delete table", () => run(`DROP ${x.view === "1" ? "VIEW" : "TABLE"} ${q(x.name)}`), "Table deleted")) to("", ""); };
   const emptyTable = async (x) => { if (await confirmDo(`Empty table ${x.name}?`, "All rows are deleted for good. The table itself stays.", "Delete all rows", () => run(`TRUNCATE TABLE ${q(x.name)}`), "All rows were deleted")) again(); };
@@ -161,7 +156,7 @@ page("db", async (id, part = "", name = "") => {
   // ---- One table ----
   async function tableView(x) {
     const v = (me.views[x.name] ||= { page: 0, sort: null, down: false, filters: [], tab: "data" }), own = x.view !== "1", keys = own ? keysOf(x) : [], canEdit = keys.length > 0;
-    bar(h("div", { class: "stu-name" }, icon(own ? "table" : "image"), h("h1", null, x.name)), choice("View", [["data", "Rows"], ["build", "Structure"]], v.tab, (k) => { v.tab = k; tableView(x); }), h("span", { class: "gap" }), pma(d, list.phpmyadmin), quiet(`More for ${x.name}`, "dots", (e) => tableMenu(e, x)));
+    bar(h("a", { class: "btn quiet", href: at(""), "aria-label": t("All tables"), title: t("All tables") }, icon("back")), h("div", { class: "stu-name" }, h("h2", null, x.name)), choice("View", [["data", "Rows"], ["build", "Structure"]], v.tab, (k) => { v.tab = k; tableView(x); }), h("span", { class: "gap" }), quiet(`More for ${x.name}`, "dots", (e) => tableMenu(e, x)));
     return v.tab === "data" ? rowsView(x, v, keys, canEdit, own) : buildView(x, own);
   }
   async function rowsView(x, v, keys, canEdit, own) {
@@ -330,7 +325,7 @@ page("db", async (id, part = "", name = "") => {
     const refreshTables = (s) => { if (s.some((x) => /^\s*(create|drop|alter|rename|truncate|insert|delete|replace|load)/i.test(x.sql))) read(); };
     sqlEd = editor({ name: "query.sql", language: "sql", label: t("SQL"), text: me.sql, onchange: () => { me.sql = sqlEd.value; } });
     sqlEd.el.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); exec(); } }, true);
-    bar(h("div", { class: "stu-name" }, icon("code"), h("h1", null, t("SQL editor"))), h("span", { class: "gap" }), h("span", { class: "muted small wideonly" }, t("Ctrl+Enter runs it, or only the part you selected")), pma(d, list.phpmyadmin), btn("Run", exec, { class: "main", icon: "play" }));
+    bar(btn("Queries", () => { me.side = !me.side; left(); }, { icon: "list", class: "quiet" }), h("span", { class: "gap" }), h("span", { class: "muted small wideonly" }, t("Ctrl+Enter runs it, or only the part you selected")), btn("Run", exec, { class: "main", icon: "play" }));
     body.replaceChildren(h("div", { class: "stu-sql" }, sqlEd.el), out);
     setTimeout(() => sqlEd.focus());
   }
@@ -339,16 +334,16 @@ page("db", async (id, part = "", name = "") => {
   function connectView() {
     const addUser = async () => { if (await dialog({ title: `Add user to ${d.name}`, label: "Add user", fields: [{ name: "username", label: "Username", prefix: `${d.owner}_`, required: true }, { name: "password", label: "Password", type: "password", required: true, hint: "At least 10 characters." }], submit: (v) => post(`/databases/${d.id}/users`, v) })) { toast("Database user added"); refresh(); } };
     const pass = async (u) => { if (await dialog({ title: `New password for ${u.username}`, text: "Websites that use this login need the new password too.", label: "Change password", fields: [{ name: "password", label: "New password", type: "password", required: true }], submit: (v) => put(`/db-users/${u.id}`, v) })) toast("Password changed"); };
-    const user = d.users[0]?.username || "username", copyable = (s) => h("div", { class: "row" }, h("code", null, String(s)), quiet("Copy", "copy", () => act(() => navigator.clipboard.writeText(String(s)), "Copied")));
+    const user = d.users[0]?.username || "username";
     const SAMPLE = { PHP: `$db = new PDO(\n  'mysql:host=${list.host};port=${list.port};dbname=${d.name};charset=utf8mb4',\n  '${user}',\n  'your password'\n);`, WordPress: `define( 'DB_NAME', '${d.name}' );\ndefine( 'DB_USER', '${user}' );\ndefine( 'DB_PASSWORD', 'your password' );\ndefine( 'DB_HOST', '${list.host}:${list.port}' );`, Laravel: `DB_CONNECTION=mysql\nDB_HOST=${list.host}\nDB_PORT=${list.port}\nDB_DATABASE=${d.name}\nDB_USERNAME=${user}\nDB_PASSWORD="your password"`, "Node.js": `const db = await mysql.createConnection({\n  host: '${list.host}',\n  port: ${list.port},\n  user: '${user}',\n  password: 'your password',\n  database: '${d.name}',\n});`, Python: `db = pymysql.connect(\n    host='${list.host}',\n    port=${list.port},\n    user='${user}',\n    password='your password',\n    database='${d.name}',\n)` };
     const code = h("pre", { class: "snip" }), pick = (k) => { code.textContent = SAMPLE[k]; };
     pick("PHP");
-    bar(h("div", { class: "stu-name" }, icon("key"), h("h1", null, t("Connect"))), h("span", { class: "gap" }), pma(d, list.phpmyadmin));
-    body.replaceChildren(h("div", { class: "stu-build" }, h("div", { class: "cols" },
-      h("section", { class: "panel" }, h("header", null, h("h2", null, t("Connection details"))), h("div", { class: "body" }, facts([["Server", copyable(list.host)], ["Port", copyable(list.port)], ["Database name", copyable(d.name)], ["Username", d.users.length ? d.users.map((u) => copyable(u.username)) : t("Add a user first")]]))),
-      h("section", { class: "panel" }, h("header", null, h("h2", null, t("Users")), btn("Add user", addUser, { icon: "plus" })), d.users.length ? h("ul", { class: "feed" }, d.users.map((u) => h("li", null, h("span", null, h("b", null, u.username)), h("span", { class: "nowrap" }, quiet(`Change password of ${u.username}`, "key", () => pass(u)), quiet(`Delete user ${u.username}`, "trash", async () => { if (await confirmDo(`Delete database user ${u.username}?`, "Websites that use this login lose their database connection.", "Delete user", () => del(`/db-users/${u.id}`), "User deleted")) refresh(); }, 1))))) : h("div", { class: "empty" }, t("Nobody can use this database yet.")))),
-      h("section", { class: "panel" }, h("header", null, h("h2", null, t("Code for your website")), choice("Language", Object.keys(SAMPLE).map((k) => [k, k]), "PHP", pick)), h("div", { class: "body" }, code, btn("Copy", () => act(() => navigator.clipboard.writeText(code.textContent), "Copied"), { icon: "copy" }))),
-      h("section", { class: "panel" }, h("header", null, h("h2", null, t("Move and delete"))), h("div", { class: "body row" }, btn("Export as SQL", () => exportLink(d), { icon: "down" }), btn("Import an SQL file", () => importDb(d), { icon: "up" }), btn("Delete database", () => removeDb(d, () => go("databases")), { class: "danger", icon: "trash" })))));
+    bar();
+    body.replaceChildren(h("div", { class: "stu-build" },
+      h("section", { class: "panel nsbar" }, h("div", { class: "setwhat" }, h("b", null, t("Connection details")), h("p", { class: "small muted" }, t("Enter these in your website or program."))), cells([["Server", list.host], ["Port", list.port], ["Database name", d.name]])),
+      h("div", { class: "cols" },
+        h("section", { class: "panel" }, h("header", null, h("h2", null, t("Users")), btn("Add user", addUser, { icon: "plus" })), d.users.length ? h("ul", { class: "ulist" }, d.users.map((u) => h("li", null, h("b", { class: "oneline", title: u.username }, u.username), quiet("Copy username", "copy", () => copyText(u.username)), quiet(`Change password of ${u.username}`, "key", () => pass(u)), quiet(`Delete user ${u.username}`, "trash", async () => { if (await confirmDo(`Delete database user ${u.username}?`, "Websites that use this login lose their database connection.", "Delete user", () => del(`/db-users/${u.id}`), "User deleted")) refresh(); })))) : h("div", { class: "empty" }, t("Nobody can use this database yet."))),
+        h("section", { class: "panel" }, h("header", null, h("h2", null, t("Code for your website"))), h("div", { class: "body" }, choice("Language", Object.keys(SAMPLE).map((k) => [k, k]), "PHP", pick), h("div", { class: "snipbox", style: "margin:.8rem 0 0" }, code, quiet("Copy", "copy", () => copyText(code.textContent))))))));
   }
 
   // ---- Frame ----
@@ -357,16 +352,21 @@ page("db", async (id, part = "", name = "") => {
     if (part === "connect") return connectView();
     const x = name && tables.find((y) => y.name === name);
     if (x) return tableView(x);
-    bar(h("div", { class: "stu-name" }, icon("db"), h("h1", null, d.name)), h("span", { class: "gap" }), pma(d, list.phpmyadmin), btn("New table", createTable, { class: "main", icon: "plus" }));
+    bar(h("div", { class: "stu-name" }, h("h2", null, t("All tables")), h("span", { class: "muted small num" }, size(d.size))), h("span", { class: "gap" }), tables.length > 0 && btn("New table", createTable, { class: "main", icon: "plus" }));
     const big = [...tables].sort((a, b) => b.size - a.size), most = Math.max(1, ...tables.map((y) => Number(y.size)));
-    body.replaceChildren(broken ? h("div", { class: "note bad", style: "margin:1rem" }, t(broken)) : name ? h("div", { class: "note warn", style: "margin:1rem" }, t("This table does not exist any more.")) : "", h("div", { class: "stu-build" },
-      h("div", { class: "stu-facts" }, [["Tables", count(tables.length)], ["Size", size(d.size)], ["Users", count(d.users.length)], [t("Account"), d.owner]].map(([k, y]) => h("span", null, h("small", { class: "muted" }, t(k)), h("b", null, y)))),
-      tables.length ? h("section", { class: "panel dense" }, h("header", null, h("h2", null, t("All tables"))), h("div", { class: "scroll" }, h("table", null, h("thead", null, h("tr", null, h("th", null, t("Table")), h("th", { class: "r" }, t("Rows")), h("th", { class: "r" }, t("Columns")), h("th", null, t("Size")), h("th", null))), h("tbody", null, big.map((y) => h("tr", null, h("td", null, h("a", { class: "name", href: at("table", y.name) }, y.name), y.view === "1" && [" ", tag("View", "plain")]), h("td", { class: "r" }, y.view === "1" ? "" : "~" + count(y.rows)), h("td", { class: "r" }, y.columns.length), h("td", null, h("div", { class: "cellbar" }, h("span", { class: "num" }, size(Number(y.size || 0))), h("div", { class: "bar" }, h("i", { style: `width:${(y.size * 100) / most}%` })))), h("td", { class: "acts" }, quiet(`More for ${y.name}`, "dots", (e) => tableMenu(e, y))))))))) :
-        !broken && h("section", { class: "panel empty" }, h("b", null, t("No tables yet")), t("Create the first one here, or import an SQL file you already have."), h("div", { class: "row", style: "justify-content:center" }, btn("New table", createTable, { class: "main", icon: "plus" }), btn("Import an SQL file", () => importDb(d), { icon: "up" })))));
+    const row = (y) => listRow({ href: at("table", y.name), face: face(y.view === "1" ? "image" : "table"), name: y.name, sub: y.view === "1" && t("View"),
+      mid: [y.view !== "1" && t(Number(y.rows) === 1 ? "About 1 row" : `About ${count(y.rows)} rows`), h("div", { class: "small muted" }, t(y.columns.length === 1 ? "1 column" : `${y.columns.length} columns`))],
+      state: y.view !== "1" && h("div", { class: "quota" }, h("span", { class: "small muted num" }, size(Number(y.size || 0))), h("div", { class: "bar" }, h("i", { style: `width:${(y.size * 100) / most}%` }))),
+      acts: quiet(`More for ${y.name}`, "dots", (e) => tableMenu(e, y)) });
+    body.replaceChildren(broken ? h("div", { class: "note bad", style: "margin:1rem" }, t(broken)) : name ? h("div", { class: "note warn", style: "margin:1rem" }, t("This table does not exist any more.")) : "",
+      tables.length ? h("div", { class: "stu-tables" }, big.map(row)) : broken ? "" : h("div", { class: "lempty bare" }, h("span", { class: "lface big" }, icon("table")), h("h2", null, t("No tables yet")), h("p", { class: "muted" }, t("Create the first one here, or import an SQL file you already have.")), h("div", { class: "row" }, btn("New table", createTable, { class: "main", icon: "plus" }), btn("Import an SQL file", () => importDb(d), { icon: "up" }))));
   }
-  const nav = (p, ic, l) => h("a", { href: at(p), title: t(l), "aria-label": t(l), "aria-current": p === part || (p === "" && part === "table") ? "page" : null, onclick: (e) => { if (p === part || (p === "" && part === "table")) { e.preventDefault(); me.side = !me.side; left(); } } }, icon(ic), h("span", null, t(l)));
-  const stu = h("section", { class: "ide studio" }, h("div", { class: "ide-rail" }, nav("", "table", "Tables"), nav("sql", "code", "SQL"), nav("connect", "key", "Connect"), h("span", { class: "gap" }), h("a", { href: "#/databases", title: t("All databases"), "aria-label": t("All databases") }, icon("back"))), side, h("div", { class: "ide-main" }, top, body));
-  if (innerWidth <= 800 && name) me.side = false;
+  const nav = (p, ic, l) => h("a", { href: at(p), "aria-current": p === part || (p === "" && part === "table") ? "page" : null }, icon(ic), h("span", null, t(l)));
+  const menu = (e) => popup(e, [hasPma(list.phpmyadmin) && ["Open phpMyAdmin", "link", () => openPma(d, list.phpmyadmin)], ["Export as SQL", "down", () => exportLink(d)], ["Import an SQL file", "up", () => importDb(d)], 0, ["Delete database", "trash", () => removeDb(d, () => go("databases")), { danger: 1 }]]);
+  const stu = h("section", { class: "ide studio" }, h("header", { class: "stu-bar" },
+    h("a", { class: "btn quiet", href: "#/databases", title: t("All databases"), "aria-label": t("All databases") }, icon("back")), h("div", { class: "stu-db" }, h("h1", { class: "oneline" }, d.name), staff() && h("span", { class: "small muted" }, d.owner)),
+    h("nav", { class: "stu-tabs", "aria-label": t("Database") }, nav("", "table", "Tables"), nav("sql", "code", "SQL"), nav("connect", "key", "Connect")), btn("More", menu, { icon: "dots", iconOnly: true, class: "quiet" })), side, h("div", { class: "ide-main" }, top, body));
+  if (innerWidth <= 800) me.side = false;
   left();
   await main();
   return [stu];

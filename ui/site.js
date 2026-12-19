@@ -1,5 +1,5 @@
 // Websites: the list, adding one, and everything about one website in clear sections.
-import { state, h, t, icon, get, post, put, del, size, count, when, siteUrl, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, listPanel, panel, facts, staff, ownerCol, days, barChart, page, widget, wlist, hueOf, letter, every, go, refresh, field, values, openEditor, popup } from "./core.js";
+import { state, h, t, icon, get, post, put, del, size, count, when, siteUrl, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, listPanel, panel, facts, staff, ownerCol, days, barChart, page, widget, wlist, hueOf, letter, every, go, refresh, field, values, openEditor, popup, quietList, listRow } from "./core.js";
 import { action } from "./shell.js";
 import { github } from "./instance.js";
 import { health, maintenance } from "./care.js";
@@ -15,16 +15,16 @@ const MODE = { php: "PHP", static: "Static files", proxy: "Application", redirec
 action("Add website", "plus", () => addSite());
 export const addSite = () => go("sites/new");
 function siteList(rows) {
-  return listPanel("Websites", rows, [
-    { label: "Website", cell: (d) => h("div", { class: "who" }, letter(d.name), h("div", null, link(`#/site/${d.id}`, d.name, "name"), d.kind !== "domain" && h("div", { class: "small muted" }, t(d.kind === "alias" ? `Alias of ${d.parent}` : "Subdomain")))) },
-    ...own(),
-    { label: "Type", cell: (d) => (d.kind === "alias" ? "" : t(MODE[d.mode]) + (d.mode === "php" && d.php_version ? ` ${d.php_version}` : "")) },
-    { label: "HTTPS", cell: (d) => (d.ssl_type ? tag("On", "good") : d.kind === "alias" ? "" : h("span", { class: "muted" }, t("Off"))) },
-    { label: "Requests", num: 1, cell: (d) => count(d.hits) },
-    { label: "Traffic", num: 1, cell: (d) => size(d.bytes) },
-    { label: "Status", cell: (d) => (d.closed && d.status === "active" ? tag("Maintenance", "warn") : statusTag(d.status)) },
-    { acts: 1, cell: (d) => [d.kind !== "alias" && h("a", { class: "btn quiet", href: `#/site/${d.id}/security`, title: t("Check and repair"), "aria-label": t(`Check ${d.name}`) }, icon("pulse")), h("a", { class: "btn quiet", href: siteUrl(d.name, d.ssl_type), target: "_blank", rel: "noopener", title: t("Open website"), "aria-label": t(`Open ${d.name}`) }, icon("link")), quiet(`Delete ${d.name}`, "trash", () => removeSite(d), 1)] },
-  ], { title: "No websites yet", text: "Add a domain to get its folder, DNS zone and website.", button: btn("Add website", addSite, { class: "main", icon: "plus" }) }, { find: (d) => d.name + " " + d.owner });
+  // A subdomain stands below its domain.
+  const ids = new Set(rows.map((d) => d.id)), below = (d) => d.parent && ids.has(d.parent_id), root = (d) => (below(d) ? d.parent : d.name);
+  const list = [...rows].sort((a, b) => root(a).localeCompare(root(b)) || !!below(a) - !!below(b) || a.name.localeCompare(b.name));
+  const menu = (d) => (e) => popup(e, [["Open website", "link", () => window.open(siteUrl(d.name, d.ssl_type), "_blank", "noopener")], d.kind !== "alias" && ["Check and repair", "pulse", () => go(`site/${d.id}/security`)], d.kind !== "alias" && ["Visitors and logs", "eye", () => go(`site/${d.id}/stats`)], 0, ["Delete", "trash", () => removeSite(d), { danger: true }]]);
+  return quietList(list, (d) => listRow({ href: `#/site/${d.id}`, cls: below(d) ? "child" : "", face: letter(d.name), name: d.name,
+    sub: [d.kind === "subdomain" && t("Subdomain"), d.kind === "alias" && t(`Alias of ${d.parent}`), staff() && d.owner].filter(Boolean).join(" · "),
+    mid: d.kind !== "alias" && [t(MODE[d.mode]) + (d.mode === "php" && d.php_version ? ` ${d.php_version}` : ""), h("div", { class: "small safe" + (d.ssl_type ? " on" : "") }, d.ssl_type && icon("lock"), t(d.ssl_type ? "HTTPS" : "Without HTTPS"))],
+    state: [h("span", { class: "cond " + (d.status !== "active" ? "bad" : d.closed ? "" : "on") }, t(d.status !== "active" ? "Suspended" : d.closed ? "Maintenance" : "Online")), h("span", { class: "small muted num" }, t(`${count(d.hits)} requests`), " · ", size(d.bytes))],
+    acts: [h("a", { class: "btn quiet", href: siteUrl(d.name, d.ssl_type), target: "_blank", rel: "noopener", title: t("Open website"), "aria-label": t(`Open ${d.name}`) }, icon("link")), btn(`More for ${d.name}`, menu(d), { icon: "dots", iconOnly: true, class: "quiet" })] }),
+  { find: (d) => d.name + " " + d.owner, empty: ["globe", "No websites yet", "Add a domain to get its folder, DNS zone and website.", btn("Add website", addSite, { class: "main", icon: "plus" })] });
 }
 async function removeSite(d, after) {
   if (await confirmDo(`Delete ${d.name}?`, "Its settings, DNS records, mailboxes with all mail, certificate and subdomains are deleted for good. Files in the account folder are kept.", "Delete website", () => del(`/domains/${d.id}`), `${d.name} was deleted`)) after ? after() : refresh();

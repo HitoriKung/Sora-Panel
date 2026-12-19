@@ -214,19 +214,22 @@ const accounts = (rows) => listing("Largest accounts", rows, [
 ], { title: "No accounts yet", text: "" }, more("#/accounts"));
 
 // ---- Customers and resellers ----
-const MORE = [["subdomains", "Subdomains"], ["ftp", "FTP accounts"], ["cron", "Scheduled tasks"]];
+const MORE = [["ftp", "FTP accounts"], ["cron", "Scheduled tasks"]];
 export async function userHome() {
   const [me, x] = await Promise.all([get("/me"), get("/dashboard")]), u = me.user, s = me.server, use = me.usage, staff = u.role === "reseller";
   state.me = me;
+  // A subdomain is a website too, although a plan counts the two apart.
+  const { domains: a, subdomains: b } = use;
+  use.sites = { used: a.used + b.used, limit: a.limit < 0 || b.limit < 0 ? -1 : a.limit + b.limit };
   const n = (k) => (use[k] ? (use[k].limit === -1 ? count(use[k].used) : `${count(use[k].used)} / ${count(use[k].limit)}`) : null);
   const share = ({ used, limit }) => (limit > 0 ? (used * 100) / limit : limit === 0 && used ? 100 : 0);
-  const numbers = { sites: n("domains"), databases: n("databases"), email: n("mailboxes"), ftp: n("ftp"), tasks: n("cron"), apps: n("apps"), accounts: n("users"), files: size(use.disk.used) };
+  const numbers = { sites: n("sites"), databases: n("databases"), email: n("mailboxes"), ftp: n("ftp"), tasks: n("cron"), apps: n("apps"), accounts: n("users"), files: size(use.disk.used) };
   const kpi = (k, label, ic, href) => { const v = use[k]; return tile(label, ic, count(v.used), t(v.limit === -1 ? "No limit" : `of ${count(v.limit)}`), href, v.limit === -1 ? null : share(v)); };
   const touch = Look.get().layout === "cards", gauge = touch ? meter : ring;
   // What the plan gives, in the terms customers buy it in. Processor and memory stay with the administrator.
   const of = (v, f = size) => (v.limit === -1 ? `${f(v.used)}, no limit` : `${f(v.used)} of ${f(v.limit)}`);
   const dials = h("div", { class: touch ? "meters" : "dials" }, gauge(share(use.disk), "Disk space", of(use.disk), "#/files"), gauge(share(use.bandwidth), "Traffic this month", of(use.bandwidth), "#/sites"),
-    gauge(share(use.domains), "Websites", of(use.domains, count), "#/sites"), staff ? gauge(share(use.users), "Customers", of(use.users, count), "#/accounts") : gauge(share(use.databases), "Databases", of(use.databases, count), "#/databases"));
+    gauge(share(use.sites), "Websites", of(use.sites, count), "#/sites"), staff ? gauge(share(use.users), "Customers", of(use.users, count), "#/accounts") : gauge(share(use.databases), "Databases", of(use.databases, count), "#/databases"));
   const disk = x.disk.map((d) => ({ at: Date.parse(d.day + "T00:00Z") / 1000, bytes: d.bytes }));
   const near = [["disk", "Disk space is almost full", "#/files"], ["bandwidth", "The traffic of this month is almost used up", "#/sites"]].filter(([k]) => use[k].limit > 0 && share(use[k]) >= 90).map(([, l, href]) => ["bad", "chip", l, href]);
   const connection = facts([
@@ -251,7 +254,7 @@ export async function userHome() {
   const plan = h("section", { class: "panel" }, h("header", null, h("h2", null, t("Your plan")), u.plan && h("span", { class: "muted small" }, u.plan)), dials), todoBox = attention(x, near);
   return [
     head("Overview", u.plan ? `Plan: ${u.plan}` : null, h("a", { class: "btn", href: "#/files" }, icon("folder"), t("Files")), btn("Add website", addSite, { class: "main", icon: "plus" })),
-    h("div", { class: "kpis" }, staff && kpi("users", "Customers", "users", "#/accounts"), kpi("domains", "Websites", "globe", "#/sites"), kpi("databases", "Databases", "db", "#/databases"), kpi("mailboxes", "Mailboxes", "mail", "#/email"), kpi("apps", "Applications", "app", "#/apps"), MORE.slice(0, staff ? 1 : 2).map(([k, l]) => kpi(k, l, k === "ftp" ? "ftp" : "dns", k === "ftp" ? "#/ftp" : "#/sites"))),
+    h("div", { class: "kpis" }, staff && kpi("users", "Customers", "users", "#/accounts"), kpi("sites", "Websites", "globe", "#/sites"), kpi("databases", "Databases", "db", "#/databases"), kpi("mailboxes", "Mailboxes", "mail", "#/email"), kpi("apps", "Applications", "app", "#/apps"), MORE.slice(0, staff ? 1 : 2).map(([k, l]) => kpi(k, l, k === "ftp" ? "ftp" : "clock", k === "ftp" ? "#/ftp" : "#/tasks"))),
     h("div", { class: "cols wide" }, h("div", { class: "pile" }, traffic(x.traffic, staff ? "Traffic of all websites" : "Traffic of your websites"), sites(x.sites, staff), staff && accounts(x.accounts.filter((a) => a.id !== u.id)), feed(x.recent)),
       h("div", { class: "pile" }, plan, todoBox,
         h("section", { class: "panel" }, h("header", null, h("div", null, h("h2", null, t("Disk space")), h("span", { class: "muted small" }, t("Last 30 days"))), h("b", { class: "num" }, size(use.disk.used))),

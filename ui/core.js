@@ -130,6 +130,8 @@ const ICONS = {
   spark: "M12 3l2 6.500 6.500 2.500-6.500 2.500-2 6.500-2-6.500-6.500-2.500 6.500-2.500zM19 3v4M17 5h4",
   star: "M12 3.5l2.6 5.5 6 .8-4.400 4.200 1.100 6-5.300-2.900-5.300 2.900 1.100-6L3.400 9.800l6-.8z",
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+  inbox: "M4 13l2.500-8h11l2.500 8v6H4zM4 13h4.500l1.500 2.500h4l1.500-2.500H20",
+  send: "M21 3L10.500 13.500M21 3l-6.500 18-4-7.500L3 9.500z",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0M12 3v2",
 };
 export const hasIcon = (n) => n in ICONS;
@@ -372,6 +374,24 @@ export const panel = (title, body, actions) => h("section", { class: "panel" }, 
 export const head = (title, text, ...actions) => h("div", { class: "head" }, h("div", null, h("h1", null, t(title)), text && h("p", null, t(text))), h("div", { class: "row" }, actions));
 /** Parts of one page: [address, name, icon, number]. */
 export const parts = (name, base, now, list) => h("nav", { class: "tabs icons", "aria-label": t(name) }, list.filter(Boolean).map(([k, l, ic, n]) => h("a", { href: `#/${base}${k && "/" + k}`, "aria-current": k === now ? "page" : null }, icon(ic), t(l), n > 0 && h("span", { class: "tabn num" }, count(n)))));
+/** Seconds from a moment as the server writes it, "2026-01-31 08:00:00" in UTC. */
+export const stamp = (s) => Date.parse(String(s).replace(" ", "T") + "Z") / 1000;
+export const copyText = (text) => act(async () => { try { await navigator.clipboard.writeText(String(text)); } catch { throw new Error("The browser did not allow copying. Select the text and press Ctrl+C."); } }, "Copied");
+/** Values to type into another program, side by side, each with a button to copy it. A third entry leaves the button out. */
+export const cells = (list) => h("dl", { class: "conn" }, list.filter(Boolean).map(([k, v, plain]) => h("div", null, h("dt", null, t(k)), h("dd", null, h("span", null, String(v)), !plain && quiet("Copy", "copy", () => copyText(v))))));
+export const face = (ic) => h("span", { class: "lface", "aria-hidden": "true" }, icon(ic));
+/** A row of a quiet list: picture, name, two columns and buttons. A click anywhere opens it. */
+export const listRow = (o) => h("div", { class: "lrow" + (o.href || o.open ? "" : " still") + (o.cls ? " " + o.cls : ""), onclick: (o.href || o.open) && ((e) => e.target.closest("a,button,input,select") || String(getSelection()) || (o.open ? o.open() : go(o.href.slice(2)))) },
+  o.face, h("div", null, o.href ? h("a", { class: "name", href: o.href }, o.name) : h("b", { class: "name" }, o.name), o.sub && h("div", { class: "small muted" }, o.sub)),
+  h("div", { class: "lmid" }, o.mid), h("div", { class: "lstate" }, o.state), h("div", { class: "lacts" }, o.acts));
+/** A quiet list in a panel, with a search box once it gets long. empty: [icon, title, text, button] */
+export function quietList(rows, draw, o) {
+  if (!rows.length) return h("div", { class: "lempty" }, h("span", { class: "lface big" }, icon(o.empty[0])), h("h2", null, t(o.empty[1])), h("p", { class: "muted" }, t(o.empty[2])), o.empty[3]);
+  const body = h("div"), show = (q) => { const l = rows.filter((r) => !q || o.find(r).toLowerCase().includes(q)); body.replaceChildren(...(l.length ? l.map(draw) : [h("div", { class: "empty" }, h("b", null, t("Nothing matches")), t("Try a shorter search."))])); };
+  show("");
+  const search = o.find && rows.length > 6 && h("label", { class: "find wholefind" }, h("span", { class: "sr" }, t("Search")), h("input", { type: "search", placeholder: t("Search"), oninput: (e) => show(e.target.value.trim().toLowerCase()) }));
+  return h("div", null, search, h("div", { class: "llist" }, body));
+}
 export const facts = (list) => h("dl", { class: "facts" }, list.filter(Boolean).map(([k, v]) => [h("dt", null, t(k)), h("dd", null, v)]));
 export const staff = () => state.me.user.role !== "user";
 export const ownerCol = { label: "Account", cell: (r) => r.owner };
