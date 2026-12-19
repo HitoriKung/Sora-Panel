@@ -6,6 +6,7 @@ const KINDS = {
   node: ["Node.js", "JS", "#37753a", "Plain web server"],
   express: ["Express", "ex", "#4a4a55", "Websites and APIs"],
   next: ["Next.js", "N", "#16161d", "React websites"],
+  nuxt: ["Nuxt", "Nu", "#0b7a4b", "Vue websites"],
   flask: ["Flask", "Fl", "#2a7286", "Small Python websites"],
   fastapi: ["FastAPI", "FA", "#05796d", "APIs in Python"],
   bun: ["Bun", "Bu", "#8d5640", "Fast TypeScript server"],
@@ -166,7 +167,7 @@ page("apps", async (sub, kind) => {
 
 // ---- Something new ----
 const SHELF = [
-  ["Website or API", "Has visitors. Opens at a domain or subdomain.", ["node", "express", "next", "bun", "flask", "fastapi", "go"]],
+  ["Website or API", "Has visitors. Opens at a domain or subdomain.", ["node", "express", "next", "nuxt", "bun", "flask", "fastapi", "go"]],
   ["Bot or background program", "Runs all the time. Needs no domain.", ["discord-js", "discord-py", "worker-js", "worker-py"]],
   ["Your own code", "A website or a bot, the panel finds out how to start it.", ["own", "hub"]],
 ];
@@ -174,6 +175,7 @@ const ABOUT = {
   node: "A plain Node.js server to start from. Good for small websites and webhooks.",
   express: "The most used web framework for Node.js, for websites, APIs and back ends.",
   next: "React websites with pages made on the server. Built and started for you.",
+  nuxt: "Vue websites with pages made on the server. Built and started for you.",
   bun: "A fast runtime for JavaScript and TypeScript, with everything built in.",
   flask: "A small and simple Python web framework. Good for a first project.",
   fastapi: "Fast APIs in Python, with documentation made for you.",

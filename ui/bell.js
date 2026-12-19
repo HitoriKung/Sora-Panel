@@ -1,5 +1,5 @@
 // Notifications: the bell in the top bar, a sound, the notifications page and notifications on this device.
-import { state, h, t, icon, api, get, post, del, when, toast, act, btn, quiet, head, panel, page, go, refresh, formPanel, count } from "./core.js";
+import { state, h, t, icon, api, get, post, del, when, toast, act, btn, quiet, head, panel, page, go, refresh, formPanel, popup, count, clock, dayOf, byDay, parts } from "./core.js";
 
 const KIND = { good: ["check", "Done"], info: ["horn", "News"], warn: ["warn", "Attention"], bad: ["x", "Problem"], message: ["mail", "Message"] };
 const box = { items: [], unread: 0, last: 0, timer: 0 };
@@ -41,34 +41,41 @@ export function ring(kind = Look.get().sound || "chime") {
 }
 
 // ---- The bell ----
-function line(n, close) {
-  const [i] = KIND[n.kind] || KIND.info, open = () => { close?.(); if (n.link) go(n.link); };
-  return h("li", { class: "note " + n.kind + (n.seen ? "" : " new") },
+/** One notification. Inside a day only the time is shown. */
+function line(n, o = {}) {
+  const [i] = KIND[n.kind] || KIND.info, open = () => { o.close?.(); go(n.link); };
+  return h("li", { class: "nrow " + n.kind + (n.seen ? "" : " new") },
     h(n.link ? "button" : "div", { type: n.link ? "button" : null, class: "nb", onclick: n.link ? open : null },
       h("span", { class: "ni", "aria-hidden": "true" }, icon(i)),
-      h("span", { class: "nt" }, h("b", null, say(n, n.title)), n.body && h("span", { class: "small muted" }, say(n, n.body)),
-        h("span", { class: "small muted when" }, n.sender ? t(`From ${n.sender}`) + " · " : "", ago(n.created_at)))));
+      h("span", { class: "nt" }, h("b", null, say(n, n.title)), n.body && h("span", { class: "ntext" }, say(n, n.body)),
+        h("span", { class: "nwhen" }, n.sender ? t(`From ${n.sender}`) + " · " : "", o.day && dayOf(n.created_at) !== t("Today") ? clock(n.created_at) : ago(n.created_at))),
+      !n.seen && h("span", { class: "ndot" }, h("span", { class: "sr" }, t("Unread")))),
+    o.end);
 }
+const nothing = (title, text) => h("li", { class: "none" }, h("span", { class: "ni", "aria-hidden": "true" }, icon("bell")), h("b", null, t(title)), h("span", { class: "small muted" }, t(text)));
+const calm = () => nothing("You are all caught up", "Finished jobs, backups, certificates and messages appear here.");
 function paint() {
   document.querySelectorAll("[data-bell]").forEach((b) => { b.hidden = !box.unread; b.textContent = box.unread > 99 ? "99+" : count(box.unread); });
   document.querySelectorAll(".bell").forEach((b) => b.setAttribute("aria-label", box.unread ? t(`Notifications, ${box.unread} unread`) : t("Notifications")));
   const list = document.querySelector(".notes-pop ul");
   if (list) {
     const close = () => list.closest("[popover]")?.hidePopover();
-    list.replaceChildren(...(box.items.length ? box.items.slice(0, 30).map((n) => line(n, close)) : [h("li", { class: "none" }, icon("check"), h("b", null, t("You are all caught up")), h("span", { class: "small muted" }, t("Finished jobs, backups, certificates and messages appear here.")))]));
+    list.replaceChildren(...(box.items.length ? box.items.slice(0, 8).map((n) => line(n, { close })) : [calm()]));
+    document.querySelector(".notes-pop .link").hidden = !box.unread;
   }
 }
 async function look(first) {
   try {
     const x = await get(box.last ? `/notes?after=${box.last}` : "/notes");
     const fresh = first ? [] : x.items;
-    box.items = box.last ? [...x.items, ...box.items].slice(0, 200) : x.items;
+    const have = new Set(x.items.map((n) => n.id)); // the page may have loaded the same ones meanwhile
+    box.items = [...x.items, ...box.items.filter((n) => !have.has(n.id))].sort((a, b) => b.id - a.id).slice(0, 200);
     if (box.items[0]) box.last = Math.max(box.last, box.items[0].id);
     box.unread = x.unread;
     paint();
     if (fresh.length) {
       if (document.visibilityState === "visible") { ring(); fresh.slice(0, 3).reverse().forEach((n) => toast(say(n, n.title), n.kind === "bad")); }
-      dispatchEvent(new Event("notes"));
+      if (/^#\/notifications\/?$/.test(location.hash)) refresh();
     }
   } catch { /* signed out or away: the next look tries again */ }
 }
@@ -88,7 +95,7 @@ export function bell() {
   const pop = h("div", { class: "drop right notes-pop", popover: "auto" },
     h("div", { class: "nh" }, h("b", null, t("Notifications")), h("button", { type: "button", class: "link", "data-stay": "", onclick: readAll }, t("Mark all as read"))),
     h("ul", { class: "notes" }),
-    h("a", { class: "nf", href: "#/notifications" }, t("All notifications and settings")));
+    h("div", { class: "nf" }, h("a", { href: "#/notifications" }, t("All notifications")), h("a", { class: "btn quiet", href: "#/notifications/settings", "aria-label": t("Notification settings"), title: t("Notification settings") }, icon("gear"))));
   pop.addEventListener("click", (e) => e.target.closest("a") && pop.hidePopover());
   pop.addEventListener("toggle", (e) => {
     const on = e.newState === "open";
@@ -142,42 +149,59 @@ async function turnOff() {
 // ---- The page ----
 const TO_ADMIN = [["everyone", "Everybody (customers and resellers)"], ["customers", "All customers"], ["resellers", "All resellers"], ["admins", "Other administrators"], ["user", "One account"]];
 const TO_RESELLER = [["customers", "All my customers"], ["user", "One customer"]];
-page("notifications", async () => {
-  const x = await get("/notes"), admin = state.me.user.role === "admin", staff = state.me.user.role !== "user";
-  const sub = await current().catch(() => null), blocked = canPush() && Notification.permission === "denied";
+let only = false;
+page("notifications", async (tab = "") => {
+  const me = state.me.user, staff = me.role !== "user";
+  const x = await get("/notes");
   box.items = x.items; box.unread = x.unread; if (x.items[0]) box.last = Math.max(box.last, x.items[0].id); paint();
-  const sound = h("select", { id: "snd", onchange: async (e) => { const { saveLook } = await import("./shell.js"); await saveLook({ sound: e.target.value }); wake(); ring(e.target.value); } },
-    SOUNDS.map(([k, l]) => h("option", { value: k, selected: (Look.get().sound || "chime") === k }, t(l))));
-  const device = !canPush() ? h("p", { class: "small muted" }, t(isSecureContext ? "This browser cannot show notifications from websites." : "Notifications on this device need the panel to be opened over HTTPS."))
-    : blocked ? h("div", { class: "note warn" }, t("Notifications are blocked for this site. Allow them in the settings of the browser, then reload the page."))
-    : h("div", { class: "row" }, sub
-      ? [tag2("On for this device", "good"), btn("Send a test", () => act(() => post("/notes/push/test"), "Test sent. It arrives in a few seconds.")), btn("Turn off", () => act(turnOff, "Turned off for this device", refresh), { class: "quiet" })]
-      : [btn("Turn on for this device", () => act(turnOn, "Notifications are on for this device", refresh), { class: "main", icon: "bell" })]);
-  let users = [];
-  if (staff) users = (await get("/users")).filter((u) => u.id !== state.me.user.id);
-  const send = staff && formPanel("Send a notification", [
-    { name: "to", label: "To", type: "select", value: admin ? "everyone" : "customers", options: admin ? TO_ADMIN : TO_RESELLER },
-    { name: "user_id", label: admin ? "Account" : "Customer", type: "select", options: users.map((u) => [u.id, `${u.username}${u.role === "reseller" ? " (" + t("Reseller") + ")" : ""}`]), show: (v) => v.to === "user" },
-    { name: "kind", label: "Kind", type: "select", value: "message", options: [["message", "Message"], ["info", "News"], ["good", "Good news"], ["warn", "Attention"], ["bad", "Problem"]] },
-    { name: "title", label: "Title", required: true, placeholder: t("Maintenance tonight at 23:00") },
-    { name: "body", label: "Text", type: "area", rows: 3, hint: "Shown under the title, also on phones and computers that turned notifications on." },
-  ], async (v) => {
-    const r = await post("/notes/send", { ...v, user_id: Number(v.user_id) || 0 });
-    toast(r.sent === 1 ? "Sent to 1 account" : `Sent to ${r.sent} accounts`);
-    document.querySelector(".sendnote")?.reset();
-  }, "Send");
-  if (send) send.classList.add("sendnote");
-  const all = box.items;
-  return [head("Notifications", "Finished jobs, backups, certificates, problems and messages from your hosting provider, in one place.",
-    h("div", { class: "row" }, btn("Mark all as read", () => act(readAll, null, refresh), { icon: "check" }), all.some((n) => n.seen) && btn("Clear read", () => act(() => del("/notes"), "Cleared", async () => { box.items = box.items.filter((n) => !n.seen); refresh(); }), { class: "quiet" }))),
-    h("div", { class: "cols notes-page" },
-      panel("All notifications", h("ul", { class: "notes big" }, all.length ? all.map((n) => { const li = line(n); li.append(quiet("Delete", "trash", async () => { await act(() => del(`/notes/${n.id}`)); box.items = box.items.filter((m) => m.id !== n.id); li.remove(); })); return li; })
-        : h("li", { class: "none" }, icon("check"), h("b", null, t("You are all caught up")), h("span", { class: "small muted" }, t("Finished jobs, backups, certificates and messages appear here."))))),
-      h("div", null,
-        panel("Sound", h("div", null, h("label", { for: "snd" }, t("Sound for new notifications")), h("div", { class: "join" }, sound, btn("Play", () => { wake(); setTimeout(() => ring(sound.value), 30); })),
-          h("p", { class: "small muted" }, t("Plays while the panel is open in front of you.")))),
-        panel("On this device", h("div", null, h("p", { class: "small muted" }, t("Get notifications on this phone or computer even when the panel is closed. Free, and nothing to install.")), device)),
-        send)),
-  ];
+  if (!SHEETS[tab] || (tab === "send" && !staff)) tab = "";
+  return [head("Notifications", "Finished jobs, problems and messages in one place."),
+    parts("Notifications", "notifications", tab, [["", "All notifications", "bell", box.unread], staff && ["send", "Send", "horn"], ["settings", "Settings", "gear"]]),
+    await SHEETS[tab](me)];
 });
+const SHEETS = {
+  "": () => {
+    const list = h("ul", { class: "notes big" }), seg = h("div", { class: "seg", role: "group", "aria-label": t("Show") }), acts = h("div", { class: "row" }), top = h("div", { class: "ntools" }, seg, acts);
+    const draw = () => {
+      const rows = only ? box.items.filter((n) => !n.seen) : box.items;
+      top.hidden = !box.items.length;
+      seg.replaceChildren(...[[false, "All"], [true, "Unread"]].map(([v, l]) => h("button", { type: "button", "aria-pressed": String(only === v), onclick: () => { only = v; draw(); } }, t(l))));
+      acts.replaceChildren(...[box.items.some((n) => !n.seen) && btn("Mark all as read", () => act(readAll, null, refresh), { class: "quiet" }),
+        box.items.some((n) => n.seen) && btn("More", (e) => popup(e, [["Clear read", "trash", () => act(() => del("/notes"), "Cleared", async () => { box.items = box.items.filter((n) => !n.seen); refresh(); })]]), { icon: "dots", iconOnly: true, class: "quiet" })].filter(Boolean));
+      list.replaceChildren(...(rows.length ? byDay(rows, (n) => n.created_at, (n) => line(n, { day: true, end: quiet("Delete", "trash", async () => {
+        if (await act(() => del(`/notes/${n.id}`))) { box.items = box.items.filter((m) => m.id !== n.id); if (!n.seen) box.unread = Math.max(0, box.unread - 1); refresh(); }
+      }) })) : [only && box.items.length ? nothing("Nothing unread", "Everything here has been read.") : calm()]));
+    };
+    draw();
+    return h("section", { class: "panel nbox" }, top, list);
+  },
+  settings: async () => {
+    const sub = await current().catch(() => null), blocked = canPush() && Notification.permission === "denied";
+    const sound = h("select", { id: "snd", onchange: async (e) => { const { saveLook } = await import("./shell.js"); await saveLook({ sound: e.target.value }); wake(); ring(e.target.value); } },
+      SOUNDS.map(([k, l]) => h("option", { value: k, selected: (Look.get().sound || "chime") === k }, t(l))));
+    const why = !canPush() ? (isSecureContext ? "This browser cannot show notifications from websites." : "Notifications on this device need the panel to be opened over HTTPS.") : blocked ? "Notifications are blocked for this site. Allow them in the settings of the browser, then reload the page." : "";
+    const row = (ic, title, text, ...end) => h("div", { class: "setrow" }, h("span", { class: "lface", "aria-hidden": "true" }, icon(ic)), h("div", { class: "setwhat" }, title, h("p", { class: "small muted" }, t(text))), h("div", { class: "row" }, end));
+    return h("section", { class: "panel setrows" },
+      row("bell", h("label", { for: "snd" }, t("Sound for new notifications")), "Plays while the panel is open in front of you.", sound, btn("Play", () => { wake(); setTimeout(() => ring(sound.value), 30); })),
+      row("app", h("b", null, t("On this device"), " ", sub && tag2("On", "good")), why || "Get notifications on this phone or computer even when the panel is closed. Free, and nothing to install.",
+        why ? null : sub ? [btn("Send a test", () => act(() => post("/notes/push/test"), "Test sent. It arrives in a few seconds.")), btn("Turn off", () => act(turnOff, "Turned off for this device", refresh), { class: "quiet" })]
+          : btn("Turn on", () => act(turnOn, "Notifications are on for this device", refresh), { class: "main" })));
+  },
+  send: async (me) => {
+    const admin = me.role === "admin", users = (await get("/users")).filter((u) => u.id !== me.id);
+    const form = formPanel("Send a notification", [
+      { name: "to", label: "To", type: "select", value: admin ? "everyone" : "customers", options: admin ? TO_ADMIN : TO_RESELLER },
+      { name: "user_id", label: admin ? "Account" : "Customer", type: "select", options: users.map((u) => [u.id, `${u.username}${u.role === "reseller" ? " (" + t("Reseller") + ")" : ""}`]), show: (v) => v.to === "user" },
+      { name: "kind", label: "Kind", type: "select", value: "message", options: [["message", "Message"], ["info", "News"], ["good", "Good news"], ["warn", "Attention"], ["bad", "Problem"]] },
+      { name: "title", label: "Title", required: true, placeholder: t("Maintenance tonight at 23:00") },
+      { name: "body", label: "Text", type: "area", rows: 3, hint: "Shown under the title, also on phones and computers that turned notifications on." },
+    ], async (v) => {
+      const r = await post("/notes/send", { ...v, user_id: Number(v.user_id) || 0 });
+      toast(r.sent === 1 ? "Sent to 1 account" : `Sent to ${r.sent} accounts`);
+      form.reset();
+    }, "Send");
+    form.classList.add("sendnote");
+    return form;
+  },
+};
 const tag2 = (l, k) => h("span", { class: "tag " + k }, t(l));

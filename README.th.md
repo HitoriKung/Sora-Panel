@@ -195,7 +195,7 @@ sorapanel service uninstall
 - "ติดตั้ง WordPress ภาษาไทยที่ shop.example.com และทำหน้าติดต่อเรา"
 - "เอา https://github.com/name/project ขึ้นที่ app.example.com"
 
-AI ติดตั้ง Laravel และ WordPress ได้เอง ใช้คำสั่ง artisan, Composer, WP-CLI, npm, node และ python ได้ สร้างแอป Node.js, Next.js, Python, Bun และ Go รวมถึงบอท Discord ได้ ตรวจหาไฟล์ไวรัส ล้างหรือกักกันได้ และดึงโค้ดจาก GitHub ได้ รวมถึงจัดการไฟล์ ฐานข้อมูล DNS, HTTPS, งานตั้งเวลา ข้อมูลสำรอง และอีเมล
+AI ติดตั้ง Laravel และ WordPress ได้เอง ใช้คำสั่ง artisan, Composer, WP-CLI, npm, node และ python ได้ สร้างแอป Node.js, Next.js, Nuxt, Python, Bun และ Go รวมถึงบอท Discord ได้ ตรวจหาไฟล์ไวรัส ล้างหรือกักกันได้ และดึงโค้ดจาก GitHub ได้ รวมถึงจัดการไฟล์ ฐานข้อมูล DNS, HTTPS, งานตั้งเวลา ข้อมูลสำรอง และอีเมล
 
 คำสั่งรันในชื่อผู้ใช้ Linux ของบัญชีนั้นและอยู่ในขีดจำกัดของแพ็กเกจ ทีละคำสั่ง นานสุด 30 นาที โดยแพ็กเกจต้องอนุญาตให้รันโปรแกรม ทุกการเปลี่ยนแปลงถูกบันทึกไว้ในหน้า MCP และไม่มีเครื่องมือให้ AI ลบเว็บไซต์ ฐานข้อมูล หรือข้อมูลสำรอง
 

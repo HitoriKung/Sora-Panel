@@ -1,0 +1,8 @@
+{
+  "name": "my-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "nuxt build", "start": "node .output/server/index.mjs" },
+  "dependencies": { "nuxt": "^4.0.0", "vue": "^3.5.0" }
+}

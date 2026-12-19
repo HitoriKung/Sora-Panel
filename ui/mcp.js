@@ -1,20 +1,19 @@
 // Connect an AI of one's own (MCP): the page with all connections, and the question an AI asks before it may come in.
-import { state, h, t, icon, get, post, put, del, when, count, toast, act, btn, quiet, tag, dialog, confirmDo, listPanel, panel, head, page, go, refresh } from "./core.js";
+import { state, h, t, icon, get, post, put, del, when, count, clock, toast, act, btn, quiet, dialog, confirmDo, panel, head, page, go, refresh, popup, byDay, dayOf, parts } from "./core.js";
 import { action } from "./shell.js";
 
 const copy = (text) => act(async () => { try { await navigator.clipboard.writeText(text); } catch { throw new Error("The browser did not allow copying. Select the text and press Ctrl+C."); } }, "Copied");
 const snip = (text) => h("div", { class: "snipbox" }, h("pre", { class: "snip" }, text), quiet("Copy", "copy", () => copy(text)));
 const LEVELS = [["read", "Look only"], ["write", "Look and change"]];
-const level = (l) => tag(l === "write" ? "Look and change" : "Look only", l === "write" ? "warn" : "plain");
 
-/** How to connect each program: [name, steps, text to copy]. */
+/** How to connect each program: [name, kind, steps, text to copy]. */
 const ways = (url) => [
-  ["Claude", ["Open claude.ai or the Claude app and go to Settings, then Connectors.", "Choose Add custom connector and paste the address above.", "Choose Connect, sign in to this panel and decide what Claude may do."]],
-  ["ChatGPT", ["Open ChatGPT in the browser and go to Settings, then the page for apps and connectors. Developer mode may have to be turned on there.", "Create a new connection, paste the address above and choose OAuth.", "Sign in to this panel and decide what ChatGPT may do."]],
-  ["Claude Code", ["Run this command in a terminal.", "Start Claude Code, type /mcp, choose the connection and sign in."], `claude mcp add --transport http panel ${url}`],
-  ["Cursor", ["Open Settings, then MCP, and add a new server with this text.", "Choose Connect and sign in to this panel."], JSON.stringify({ mcpServers: { panel: { url } } }, null, 2)],
-  ["VS Code", ["Create the file .vscode/mcp.json in your project with this text.", "Choose Start above the entry and sign in to this panel."], JSON.stringify({ servers: { panel: { type: "http", url } } }, null, 2)],
-  ["Other programs", ["Programs that can sign in only need the address above.", "For all others, create a key and send it as a header with every request."], "Authorization: Bearer YOUR_KEY"],
+  ["Claude", "Website and app", ["Open claude.ai or the Claude app and go to Settings, then Connectors.", "Choose Add custom connector and paste the address above.", "Choose Connect, sign in to this panel and decide what Claude may do."]],
+  ["ChatGPT", "Website", ["Open ChatGPT in the browser and go to Settings, then the page for apps and connectors. Developer mode may have to be turned on there.", "Create a new connection, paste the address above and choose OAuth.", "Sign in to this panel and decide what ChatGPT may do."]],
+  ["Claude Code", "Terminal", ["Run this command in a terminal.", "Start Claude Code, type /mcp, choose the connection and sign in."], `claude mcp add --transport http panel ${url}`],
+  ["Cursor", "Code editor", ["Open Settings, then MCP, and add a new server with this text.", "Choose Connect and sign in to this panel."], JSON.stringify({ mcpServers: { panel: { url } } }, null, 2)],
+  ["VS Code", "Code editor", ["Create the file .vscode/mcp.json in your project with this text.", "Choose Start above the entry and sign in to this panel."], JSON.stringify({ servers: { panel: { type: "http", url } } }, null, 2)],
+  ["Other programs", "With a key", ["Programs that can sign in only need the address above.", "For all others, create a key and send it as a header with every request."], "Authorization: Bearer YOUR_KEY"],
 ];
 let way = 0;
 
@@ -35,52 +34,82 @@ async function settings(x) {
 }
 action("Connect an AI", "spark", () => go("mcp"), () => state.me.ai);
 
-/** Tools as a list with a mark. */
-const can = (tools, write) => h("ul", { class: "cans" }, tools.filter((x) => x.write === write).map((x) => h("li", null, icon("check"), t(x.title))));
+/** The same kind of change to the same thing several times in a row counts as one line. */
+function changes(done) {
+  const out = [];
+  for (const d of done) {
+    const i = d.detail.indexOf(": "), x = { at: Date.parse(d.at.replace(" ", "T") + "Z") / 1000, ai: d.actor.replace(/^.*? with AI \((.*)\)$/, "$1"), what: i < 0 ? d.detail : d.detail.slice(0, i), thing: i < 0 ? "" : d.detail.slice(i + 2), n: 1 }, l = out.at(-1);
+    if (l && l.ai === x.ai && l.what === x.what && l.thing === x.thing && dayOf(l.at) === dayOf(x.at)) l.n++; else out.push(x);
+  }
+  return out;
+}
+const AREA = { Websites: "globe", "Files": "folder", "Databases": "db", "Applications and bots": "app", "Email": "mail", "Security": "shield", "Backups and tasks": "clock", "General": "spark" };
 
-page("mcp", async () => {
+page("mcp", async (tab = "") => {
   const x = await get("/ai"), admin = state.me.user.role === "admin", locked = !!state.me.acting_for;
-  const top = (...more) => head("MCP", "Connect an AI such as Claude or ChatGPT, and it can look after your websites for you.", admin && btn("Who may use this", () => settings(x), { icon: "gear", disabled: locked }), ...more);
-  if (!x.allowed) return [top(), h("div", { class: "note" }, t("AI connections are turned off for this account."))];
-  const open = location.protocol !== "https:" || /^[\d.:[\]]+$/.test(location.hostname) || location.hostname === "localhost";
-  const list = ways(x.address), box = h("div", { class: "way" });
-  const tabs = h("div", { class: "seg wrap", role: "group", "aria-label": t("Program") }, list.map(([name], i) => h("button", { type: "button", "aria-pressed": String(i === way), onclick: () => { way = i; draw(); } }, t(name))));
-  const draw = () => {
-    [...tabs.children].forEach((b, i) => b.setAttribute("aria-pressed", String(i === way)));
-    const [name, steps, text] = list[way];
-    box.replaceChildren(h("ol", { class: "steps" }, steps.map((s) => h("li", null, t(s)))), text ? snip(text) : "", name === "Other programs" ? btn("Create a key", newKey, { icon: "key", disabled: locked }) : "");
-  };
-  draw();
-  return [top(),
-    open && h("div", { class: "note warn" }, t("An AI on the internet can only connect through a domain with a valid HTTPS certificate. Open the panel through its own domain first.")),
+  const top = head("MCP", "Let an AI such as Claude or ChatGPT look after your websites.", admin && btn("Who may use this", () => settings(x), { icon: "gear", disabled: locked }));
+  if (!x.allowed) return [top, h("div", { class: "note" }, t("AI connections are turned off for this account."))];
+  if (!SHEETS[tab]) tab = "";
+  return [top, parts("MCP", "mcp", tab, [["", "Connected", "link", x.links.length], ["connect", "Add an AI", "plus"], ["abilities", "Abilities", "spark"], ["activity", "Activity", "clock"]]),
     locked && h("div", { class: "note" }, t("Only the account owner can add or remove AI connections.")),
-    h("div", { class: "cols aic" },
-      h("div", null, panel("Connect your AI", [h("p", { class: "muted" }, t("Address for your AI")), snip(x.address), tabs, box]),
-        panel("Good to know", h("ul", { class: "never" }, [
-          "It only reaches the things of this account, also when the account belongs to an administrator.",
-          "It cannot delete websites, databases or backups, or change the passwords of the panel.",
-          "Files it replaces or deletes stay in the trash for 30 days.",
-          "What it reads goes to the company behind your AI. That includes passwords in files such as wp-config.php."].map((s) => h("li", null, t(s)))))),
-      panel("What an AI can do", [h("h3", null, t("Look only")), can(x.tools, false), h("h3", null, t("Look and change")), can(x.tools, true)])),
-    listPanel("Connected AIs", x.links, [
-      { label: "Name", cell: (l) => h("div", null, h("span", { class: "name" }, l.name), h("div", { class: "small muted" }, l.signed_in ? l.host || t("A program on your computer") : t("With a key"))) },
-      { label: "May", cell: (l) => level(l.level) },
-      { label: "Requests", num: 1, cell: (l) => count(l.calls) },
-      { label: "Last used", cell: (l) => (l.used_at ? when(l.used_at) : t("Not yet")) },
-      { label: "Ends", cell: (l) => (l.ends ? when(l.ends) : t("After 90 days without use")) },
-      { acts: 1, cell: (l) => !locked && [
-        btn(l.level === "write" ? "Only let it look" : "Allow changes", async () => {
-          const up = l.level !== "write";
-          if (up ? await confirmDo(`Let ${l.name} make changes?`, "It can then build websites, write files, change databases and DNS, and install and run programs on this account.", "Allow changes", () => put(`/ai/${l.id}`, { level: "write" }), "Changes saved") : await act(() => put(`/ai/${l.id}`, { level: "read" }), "Changes saved")) refresh();
-        }, { class: "quiet" }),
-        quiet(`Disconnect ${l.name}`, "trash", async () => { if (await confirmDo(`Disconnect ${l.name}?`, "It loses its access at once.", "Disconnect", () => del(`/ai/${l.id}`), "Disconnected")) refresh(); }, 1)] },
-    ], { title: "No AI is connected yet", text: "Follow the steps above. The connection then appears here." }),
-    x.done.length > 0 && listPanel("What AIs have changed", x.done, [
-      { label: "When", cell: (d) => h("span", { class: "nowrap" }, when(d.at)) },
-      { label: "AI", cell: (d) => d.actor.replace(/^.*? with AI \((.*)\)$/, "$1") },
-      { label: "Change", cell: (d) => { const i = d.detail.indexOf(": "); return h("div", null, t(d.detail.slice(0, i)), h("div", { class: "small muted wrapany" }, d.detail.slice(i + 2))); } },
-    ], {})];
+    SHEETS[tab](x, locked)];
 });
+const SHEETS = {
+  "": (x, locked) => {
+    if (!x.links.length) return h("div", { class: "lempty" }, h("span", { class: "lface big" }, icon("spark")), h("h2", null, t("No AI is connected yet")), h("p", { class: "muted" }, t("Connect one, then ask it in your own words to build or repair a website.")), h("a", { class: "btn main", href: "#/mcp/connect" }, icon("plus"), t("Add an AI")));
+    const menu = (l) => (e) => popup(e, [
+      l.level === "write" ? ["Only let it look", "eye", async () => { if (await act(() => put(`/ai/${l.id}`, { level: "read" }), "Changes saved")) refresh(); }]
+        : ["Allow changes", "edit", async () => { if (await confirmDo(`Let ${l.name} make changes?`, "It can then build websites, write files, change databases and DNS, and install and run programs on this account.", "Allow changes", () => put(`/ai/${l.id}`, { level: "write" }), "Changes saved")) refresh(); }], 0,
+      ["Disconnect", "trash", async () => { if (await confirmDo(`Disconnect ${l.name}?`, "It loses its access at once.", "Disconnect", () => del(`/ai/${l.id}`), "Disconnected")) refresh(); }, { danger: true }]]);
+    return h("div", { class: "llist" }, x.links.map((l) => h("div", { class: "lrow still" }, h("span", { class: "lface", "aria-hidden": "true" }, icon(l.signed_in ? "spark" : "key")),
+      h("div", null, h("b", { class: "name" }, l.name), h("div", { class: "small muted" }, l.signed_in ? l.host || t("A program on your computer") : t("With a key"))),
+      h("div", { class: "lmid" }, t(l.level === "write" ? "Look and change" : "Look only"), h("div", { class: "small muted" }, t(l.ends ? `Ends on ${when(l.ends)}` : "Ends after 90 days without use"))),
+      h("div", { class: "lstate" }, h("span", null, l.used_at ? t(`Used ${when(l.used_at)}`) : t("Not used yet")), h("span", { class: "small muted" }, t(`${count(l.calls)} requests`))),
+      h("div", { class: "lacts" }, !locked && btn(`Options for ${l.name}`, menu(l), { icon: "dots", iconOnly: true, class: "quiet" })))));
+  },
+  connect: (x, locked) => {
+    const open = location.protocol !== "https:" || /^[\d.:[\]]+$/.test(location.hostname) || location.hostname === "localhost";
+    const list = ways(x.address), box = h("div"), tiles = h("div", { class: "progs", role: "group", "aria-label": t("Program") });
+    const draw = () => {
+      const [name, , steps, text] = list[way];
+      tiles.replaceChildren(...list.map(([n, kind], i) => h("button", { type: "button", "aria-pressed": String(i === way), onclick: () => { way = i; draw(); tiles.children[i].focus(); } }, h("b", null, t(n)), h("small", { class: "muted" }, t(kind)))));
+      box.replaceChildren(panel(name === "Other programs" ? "Connect another program" : `Connect ${name}`, [
+        h("p", { class: "small muted" }, t("Address for your AI")), snip(x.address),
+        h("ol", { class: "steps" }, steps.map((s) => h("li", null, t(s)))), text && snip(text), name === "Other programs" && btn("Create a key", newKey, { icon: "key", disabled: locked })]));
+    };
+    draw();
+    return [open && h("div", { class: "note warn" }, t("An AI on the internet can only connect through a domain with a valid HTTPS certificate. Open the panel through its own domain first.")), h("div", { class: "aiadd" }, tiles, box)];
+  },
+  abilities: (x) => {
+    const groups = Object.keys(AREA).map((a) => [a, x.tools.filter((l) => l.part === a)]).filter(([, l]) => l.length);
+    return h("div", { class: "cols aican" },
+      h("div", { class: "llist" }, groups.map(([a, l]) => h("details", { class: "ability" }, h("summary", null, h("span", { class: "lface", "aria-hidden": "true" }, icon(AREA[a])), h("b", null, t(a)), h("span", { class: "small muted" }, t(`${l.length} abilities`)), icon("chev")),
+        [[false, "Look only"], [true, "Look and change"]].map(([w, title]) => { const k = l.filter((y) => y.write === w); return k.length > 0 && h("div", { class: "abil" }, h("h3", { class: "small muted" }, t(title)), h("ul", null, k.map((y) => h("li", null, t(y.title))))); })))),
+      panel("Good to know", h("ul", { class: "never" }, [
+        "It only reaches the things of this account, also when the account belongs to an administrator.",
+        "It cannot delete websites, databases or backups, or change the passwords of the panel.",
+        "Files it replaces or deletes stay in the trash for 30 days.",
+        "What it reads goes to the company behind your AI. That includes passwords in files such as wp-config.php."].map((s) => h("li", null, t(s))))));
+  },
+  activity: (x) => {
+    const all = changes(x.done), names = [...new Set(all.map((d) => d.ai))];
+    if (!all.length) return h("div", { class: "lempty" }, h("span", { class: "lface big" }, icon("clock")), h("h2", null, t("Nothing changed yet")), h("p", { class: "muted" }, t("Everything an AI changes on this account is written down here.")));
+    let who = "", most = 20;
+    const list = h("ul", { class: "aidone" }), seg = h("div", { class: "seg wrap", role: "group", "aria-label": t("Show") }), more = h("div", { class: "aimore" }, btn("Show more", () => { most += 20; draw(); }));
+    const draw = () => {
+      const rows = all.filter((d) => !who || d.ai === who);
+      seg.replaceChildren(...["", ...names].map((n) => h("button", { type: "button", "aria-pressed": String(who === n), onclick: () => { who = n; most = 20; draw(); } }, n || t("All"))));
+      list.replaceChildren(...byDay(rows.slice(0, most), (d) => d.at, (d) => {
+        const cut = d.thing.includes(" ") ? -1 : d.thing.lastIndexOf("/");
+        return h("li", null, h("div", { class: "dwhat" }, h("b", null, t(d.what), d.n > 1 && h("span", { class: "muted num" }, ` ×${d.n}`)), d.thing && h("span", { class: "dthing", title: d.thing }, d.thing.slice(cut + 1)), cut > 0 && h("small", { class: "muted oneline" }, d.thing.slice(0, cut))),
+          h("div", { class: "dwhen" }, h("span", { class: "num" }, clock(d.at)), h("small", { class: "muted" }, d.ai)));
+      }));
+      more.hidden = rows.length <= most;
+    };
+    draw();
+    return h("section", { class: "panel nbox" }, names.length > 1 && h("div", { class: "ntools" }, seg), list, more);
+  },
+};
 
 /** An AI has sent the browser here to ask for access. */
 page("connect", async (query = "") => {

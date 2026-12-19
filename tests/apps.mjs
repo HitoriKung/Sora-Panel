@@ -42,7 +42,7 @@ check("the administrator gets the language with the first application", !!own.id
 const first = await until(async () => { const x = await app(own.id, { api: admin }); return /running|failed/.test(x.state) && x; }, 240);
 check("it starts by itself", first?.state === "running" && /^node-\d+$/.test(first.runtime), first);
 for (const l of ["python", ...(QUICK ? [] : ["bun", "go"])]) if (!rt.runtimes.find((r) => r.name === l).version) { await admin("POST", "/components", { name: l }); await until(async () => { const j = (await admin("GET", "/runtimes")).runtimes.find((r) => r.name === l).job; return j?.state !== "running"; }, 300); }
-const words = { node: "Node.js", express: "Express", next: "Next.js", flask: "Flask", fastapi: "FastAPI", bun: "Bun", go: "Go" }, ids = {};
+const words = { node: "Node.js", express: "Express", next: "Next.js", nuxt: "Nuxt", flask: "Flask", fastapi: "FastAPI", bun: "Bun", go: "Go" }, ids = {};
 for (const kind of QUICK ? ["node", "flask"] : Object.keys(words)) {
   const r = await a.api("POST", "/apps", { name: "My " + kind, kind, domain: `${kind}.${dom}` });
   ids[kind] = r.id;

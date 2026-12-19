@@ -195,6 +195,17 @@ export function when(t) {
   const d = typeof t === "number" ? new Date(t * 1000) : new Date(t.replace(" ", "T") + "Z");
   return d.toLocaleString(locale(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
+/** The day of a moment in words, as a heading over a list. */
+export function dayOf(at) {
+  const d = new Date(at * 1000), n = new Date(), ago = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  return ago <= 0 ? tr("Today") : ago === 1 ? tr("Yesterday") : d.toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" });
+}
+/** Rows under the day they belong to. */
+export function byDay(rows, at, draw) {
+  const out = []; let day;
+  for (const r of rows) { const d = dayOf(at(r)); if (d !== day) { out.push(h("li", { class: "dayhead" }, h("h3", null, d))); day = d; } out.push(draw(r)); }
+  return out;
+}
 export const siteUrl = (n, ssl) => {
   const s = state.me.server, p = ssl ? s.https_port : s.http_port;
   return `${ssl ? "https" : "http"}://${n}${p === (ssl ? 443 : 80) ? "" : ":" + p}/`;
@@ -359,6 +370,8 @@ export function listPanel(title, rows, cols, empty, o = {}) {
 }
 export const panel = (title, body, actions) => h("section", { class: "panel" }, h("header", null, h("h2", null, t(title)), actions), h("div", { class: "body" }, body));
 export const head = (title, text, ...actions) => h("div", { class: "head" }, h("div", null, h("h1", null, t(title)), text && h("p", null, t(text))), h("div", { class: "row" }, actions));
+/** Parts of one page: [address, name, icon, number]. */
+export const parts = (name, base, now, list) => h("nav", { class: "tabs icons", "aria-label": t(name) }, list.filter(Boolean).map(([k, l, ic, n]) => h("a", { href: `#/${base}${k && "/" + k}`, "aria-current": k === now ? "page" : null }, icon(ic), t(l), n > 0 && h("span", { class: "tabn num" }, count(n)))));
 export const facts = (list) => h("dl", { class: "facts" }, list.filter(Boolean).map(([k, v]) => [h("dt", null, t(k)), h("dd", null, v)]));
 export const staff = () => state.me.user.role !== "user";
 export const ownerCol = { label: "Account", cell: (r) => r.owner };

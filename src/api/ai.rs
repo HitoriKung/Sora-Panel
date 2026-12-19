@@ -189,7 +189,7 @@ pub fn link(app: &S, h: &HeaderMap) -> Option<Value> {
 pub async fn list(State(app): State<S>, ctx: Ctx, https: Tls, uri: Uri, h: HeaderMap) -> R {
     app.db.exec("DELETE FROM ai_links WHERE until>0 AND until<?", [now()])?;
     let links = app.db.rows("SELECT id,name,host,level,client<>'' AS signed_in,CASE WHEN client='' THEN expires ELSE 0 END AS ends,calls,used_at,created_at FROM ai_links WHERE user_id=? ORDER BY id DESC", [ctx.id])?;
-    let done = app.db.rows("SELECT at,actor,detail FROM audit WHERE action='ai.tool' AND actor LIKE ?||' with AI (%' ORDER BY id DESC LIMIT 30", [&ctx.username])?;
+    let done = app.db.rows("SELECT at,actor,detail FROM audit WHERE action='ai.tool' AND actor LIKE ?||' with AI (%' ORDER BY id DESC LIMIT 200", [&ctx.username])?;
     let who = match app.db.setting("ai_access") { s if s.is_empty() => "all".to_string(), s => s };
     Ok(Json(json!({"allowed": auth::ai_allowed(&app, ctx.id), "access": who, "address": format!("{}/mcp", base(&h, &uri, https.is_some())), "brand": brand::name(&app), "links": links, "done": done, "tools": super::mcp::summary()})))
 }
