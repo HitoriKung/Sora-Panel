@@ -824,10 +824,18 @@ pub fn append(file: &Path, data: &[u8]) {
     }
 }
 
+/// Search engines and programs are no visitors.
+fn person(line: &str) -> bool {
+    let l = line.to_lowercase();
+    l.contains("mozilla/") && !["bot", "crawl", "spider", "slurp", "curl/", "wget", "python", "headless", "monitor", "preview", "scan"].iter().any(|w| l.contains(w))
+}
 /// Single writer for access logs and traffic counters.
 pub async fn log_writer(app: S, mut rx: tokio::sync::mpsc::Receiver<Hit>) {
     let mut t = tokio::time::interval(Duration::from_secs(2));
-    let mut lines: HashMap<i64, (String, i64, i64)> = HashMap::new();
+    let mut lines: HashMap<i64, (String, i64, i64, i64)> = HashMap::new();
+    // Who was here today, as scrambled numbers. Everybody counts once per website and day.
+    let (mut today, mut seen) = (String::new(), std::collections::HashSet::<u64>::new());
+    let salt = std::hash::RandomState::new();
     loop {
         tokio::select! {
             h = rx.recv() => {
@@ -837,12 +845,14 @@ pub async fn log_writer(app: S, mut rx: tokio::sync::mpsc::Receiver<Hit>) {
                 e.0.push('\n');
                 e.1 += 1;
                 e.2 += h.bytes as i64;
+                if seen.len() < 500_000 && person(&h.line) && seen.insert(std::hash::BuildHasher::hash_one(&salt, (h.site, h.line.split(' ').next()))) { e.3 += 1 }
             }
             _ = t.tick() => {
                 let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
-                for (id, (text, hits, bytes)) in lines.drain() {
+                if day != today { seen.clear(); today = day.clone(); }
+                for (id, (text, hits, bytes, people)) in lines.drain() {
                     append(&app.cfg.logs().join(id.to_string()).join("access.log"), text.as_bytes());
-                    let _ = app.db.exec("INSERT INTO traffic VALUES(?,?,?,?) ON CONFLICT(domain_id,day) DO UPDATE SET hits=hits+excluded.hits, bytes=bytes+excluded.bytes", rusqlite::params![id, day, hits, bytes]);
+                    let _ = app.db.exec("INSERT INTO traffic(domain_id,day,hits,bytes,visitors) VALUES(?,?,?,?,?) ON CONFLICT(domain_id,day) DO UPDATE SET hits=hits+excluded.hits, bytes=bytes+excluded.bytes, visitors=visitors+excluded.visitors", rusqlite::params![id, day, hits, bytes, people]);
                 }
             }
         }

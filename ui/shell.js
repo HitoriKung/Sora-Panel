@@ -2,18 +2,22 @@
 import { state, h, t, icon, get, post, put, act, btn, quiet, go, brandName, count } from "./core.js";
 import { bell } from "./bell.js";
 
-const HOSTING = [["sites", "Websites", "globe", "site"], ["files", "Files", "folder", "edit"], ["databases", "Databases", "db", "db"], ["email", "Email", "mail", "mail"], ["dns", "DNS", "dns"], ["ftp", "FTP accounts", "ftp"], ["tasks", "Scheduled tasks", "clock"], ["apps", "Applications", "app", "app"], ["backups", "Backups", "box", "import"], ["security", "Security", "shield"]];
-const SERVER = [["services", "Services", "power"], ["software", "Software", "chip"], ["mail-server", "Mail server", "mail"], ["drive", "Google Drive", "cloud"], ["firewall", "Protection", "lock"], ["activity", "Activity log", "list"], ["update", "Panel update", "upward"], ["settings", "Settings", "gear"]];
+const HOSTING = [["sites", "Websites", "globe", "site"], ["files", "Files", "folder", "edit"], ["databases", "Databases", "db", "db"], ["email", "Email", "mail", "mail"], ["dns", "DNS", "dns"], ["ftp", "FTP accounts", "ftp"], ["apps", "Applications", "app", "app"], ["tasks", "Scheduled tasks", "clock"]];
+const SERVER = [["settings", "Settings", "gear"], ["services", "Services", "power"], ["software", "Software", "chip"], ["mail-server", "Mail server", "inbox"], ["branding", "Branding", "badge"], ["update", "Panel update", "upward"]];
 /** Colours of the tools on the start page with icon cards. */
-const HUE = { notifications: 45, sites: 255, files: 75, databases: 160, email: 235, dns: 200, ftp: 130, tasks: 40, apps: 295, backups: 20, accounts: 275, plans: 340, branding: 355, services: 25, software: 220, "mail-server": 235, drive: 145, firewall: 10, activity: 265, settings: 280, tickets: 320, security: 345, usage: 170, announcements: 50, mcp: 305, api: 190, update: 150, guide: 60 };
+const HUE = { notifications: 45, sites: 255, files: 75, databases: 160, email: 235, dns: 200, ftp: 130, tasks: 40, apps: 295, backups: 20, accounts: 275, plans: 340, branding: 355, services: 25, software: 220, "mail-server": 235, drive: 145, firewall: 10, activity: 265, settings: 280, tickets: 320, security: 345, usage: 170, announcements: 50, mcp: 305, api: 190, update: 150, guide: 60, helpers: 265, shared: 285, report: 100 };
 /** Menu groups of the signed in account: [title, icon, [[page, label, icon, page that belongs to it]]] */
 export function menu() {
+  const me = state.me, share = ["shared", "Shared with me", "users"];
+  if (me.help) return [["Hosting", "globe", [[`site/${me.help.site}`, "Website", "globe", "site"], ["files", "Files", "folder", "files"], ["databases", "Databases", "db", "db"], ["email", "Email", "mail", "mail"], ["dns", "DNS", "dns"]].filter(([p]) => p.startsWith("site") || me.help.rights.includes(p))]];
+  if (me.user.helper) return [["Hosting", "globe", [share, ["notifications", "Notifications", "bell"]]]];
   const role = state.me.user.role, admin = role === "admin";
   return [
     ["Hosting", "globe", HOSTING],
-    role !== "user" && ["Accounts", "users", [["accounts", admin ? "Users and resellers" : "Customers", "users", "account"], ["plans", "Plans", "plan"], ["usage", "Resource use", "pulse"], ["announcements", "Announcements", "horn"], ["branding", "Branding", "badge"]]],
+    role !== "user" && ["Customers", "users", [["accounts", admin ? "Users and resellers" : "All customers", "users", "account"], ["plans", "Plans", "plan"], ["tickets", "Support tickets", "ticket", "ticket"], ["announcements", "Announcements", "horn"], ["usage", "Resource use", "pulse"], !admin && ["branding", "Branding", "badge"]].filter(Boolean)],
+    ["Security and backups", "shield", [["security", "Security", "shield"], admin && ["firewall", "Firewall", "lock"], ["backups", "Backups", "box", "import"], admin && ["drive", "Google Drive", "cloud"], admin && ["activity", "Activity log", "list"]].filter(Boolean)],
     admin && ["Server", "gear", SERVER],
-    ["Support and API", "ticket", [["notifications", "Notifications", "bell"], ["guide", "Guides", "lines"], ["tickets", "Support tickets", "ticket", "ticket"], (state.me.ai || admin) && ["mcp", "MCP", "spark", "connect"], state.me.api && ["api", "API access", "code"]].filter(Boolean)],
+    ["My account", "user", [me.helpers !== false && ["helpers", "Helpers", "users"], me.shared > 0 && share, ["report", "Monthly report", "table"], ["notifications", "Notifications", "bell"], role === "user" && me.tickets_on !== false && ["tickets", "Support tickets", "ticket", "ticket"], (me.ai || admin) && ["mcp", "MCP", "spark", "connect"], me.api && ["api", "API access", "code"], ["guide", "Guides", "lines"]].filter(Boolean)],
   ].filter(Boolean);
 }
 /** A wide logo carries the name itself, so the text beside it is hidden. */
@@ -26,6 +30,19 @@ export function unread(n) {
   document.querySelectorAll("[data-badge]").forEach((b) => { b.hidden = !n; b.textContent = count(n); });
 }
 const item = ([p, l, i, also]) => h("a", { href: "#/" + p, "data-p": p, "data-also": also, style: `--hue:${HUE[p] ?? 275}` }, icon(i), h("span", null, t(l)), p === "tickets" && badge());
+
+/** A group of the menu that can be folded. The page that is open stays visible. */
+function fold(title, items) {
+  const kept = () => { try { return JSON.parse(localStorage.getItem("sora_folded")) || []; } catch { return []; } };
+  const shut = kept().includes(title), box = h("div", { class: "mgroup" + (shut ? " shut" : "") });
+  const top = h("button", { type: "button", class: "group", "aria-expanded": String(!shut), onclick: () => {
+    const on = box.classList.toggle("shut"), rest = kept().filter((x) => x !== title);
+    top.setAttribute("aria-expanded", String(!on));
+    localStorage.setItem("sora_folded", JSON.stringify(on ? [...rest, title] : rest));
+  } }, h("span", null, t(title)), icon("chev"));
+  box.append(top, ...items.map(item));
+  return box;
+}
 
 // ---- Where am I: the path above the page, a prompt and a status line. Each layout shows what fits it. ----
 function trail() {
@@ -94,6 +111,7 @@ export function themeButton() {
   return b;
 }
 const ROLE = { admin: "Administrator", reseller: "Reseller", user: "Customer" };
+const role = (u) => (u.helper ? "Helper" : ROLE[u.role]);
 
 // ---- Announcements ----
 export const KIND = { info: ["horn", "News", ""], maintenance: ["cone", "Maintenance", "warn"], urgent: ["warn", "Urgent", "bad"] };
@@ -130,28 +148,28 @@ function viewSwitch() {
 }
 // ---- Frame ----
 export function frame(root, { signOut, goBack }) {
-  const u = state.me.user, groups = menu(), toggle = () => f.classList.toggle("open"), home = ["", "Overview", "home"], news = h("div", { class: "newses" });
-  const account = drop(h("button", { type: "button", class: "tool me" }, h("span", { class: "face", "aria-hidden": "true" }, u.username[0].toUpperCase()), h("span", { class: "who" }, u.username, h("small", null, t(ROLE[u.role]))), icon("chev")), "right",
-    viewSwitch(), item(["profile", "Profile and security", "user"]), item(["look", "Appearance", "brush"]),
+  const u = state.me.user, help = state.me.help, small = help || u.helper, groups = menu(), toggle = () => f.classList.toggle("open"), home = ["", "Overview", "home"], news = h("div", { class: "newses" });
+  const account = drop(h("button", { type: "button", class: "tool me" }, h("span", { class: "face", "aria-hidden": "true" }, (help ? state.me.acting_for : u.username)[0].toUpperCase()), h("span", { class: "who" }, help ? state.me.acting_for : u.username, h("small", null, t(help ? "Helper" : role(u)))), icon("chev")), "right",
+    viewSwitch(), !help && item(["profile", "Profile and security", "user"]), item(["look", "Appearance", "brush"]),
     h("div", { class: "langs", role: "group", "aria-label": t("Language") }, [["en", "English"], ["th", "ไทย"]].map(([k, l]) => h("button", { type: "button", lang: k, "aria-pressed": String(Look.get().lang === k), onclick: async () => { await saveLook({ lang: k }); dispatchEvent(new Event("relabel")); } }, l))),
     h("button", { type: "button", onclick: signOut }, icon("out"), h("span", null, t("Sign out"))));
   const find = h("button", { type: "button", class: "tool findall", onclick: palette, "aria-label": t("Search"), "aria-keyshortcuts": "Control+K" }, icon("search"), h("span", null, t("Search")), h("kbd", null, "Ctrl K"));
   const f = h("div", { class: "frame" },
     h("button", { type: "button", class: "shade", "aria-label": t("Close menu"), onclick: toggle }),
-    h("div", { class: "side" }, brand(), viewSwitch(), h("nav", { "aria-label": t("Main") }, item(home), groups.map(([title, , items]) => [h("div", { class: "group" }, t(title)), items.map(item)]))),
+    h("div", { class: "side" }, brand(), viewSwitch(), h("nav", { "aria-label": t("Main") }, item(home), groups.map(([title, , items]) => fold(title, items)))),
     h("div", { class: "body" },
       h("div", { class: "bar" },
         h("button", { type: "button", class: "tool burger", "aria-label": t("Menu"), onclick: toggle }, icon("menu")), brand(),
         h("div", { class: "xnav", role: "group", "aria-label": t("Navigation") }, [["Back", "back", () => history.back()], ["Forward", "right", () => history.forward()], ["Up one level", "upward", up], ["Refresh", "redo", () => dispatchEvent(new HashChangeEvent("hashchange"))]].map(([l, i, fn]) => h("button", { type: "button", class: "tool", "aria-label": t(l), title: t(l), onclick: fn }, icon(i)))),
         h("nav", { class: "where", "aria-label": t("You are here") }), h("div", { class: "prompt", "aria-hidden": "true" }),
-        h("nav", { class: "menus", "aria-label": t("Main") }, item(home), groups.map(([title, i, items]) => drop(h("button", { type: "button", "data-group": items.flatMap((x) => [x[0], x[3]]).filter(Boolean).join(" ") }, t(title), title === "Support and API" && badge(), icon("chev")), "left", items.map(item)))),
+        h("nav", { class: "menus", "aria-label": t("Main") }, item(home), groups.map(([title, i, items]) => drop(h("button", { type: "button", "data-group": items.flatMap((x) => [x[0], x[3]]).filter(Boolean).join(" ") }, t(title), items.some((x) => x[0] === "tickets") && badge(), icon("chev")), "left", items.map(item)))),
         h("a", { class: "tool homeward", href: "#/" }, icon("home"), h("span", null, t("All tools"))),
-        h("span", { class: "gap" }), find, themeButton(), bell(),
-        h("a", { class: "tool tickets", href: "#/tickets", "aria-label": t("Support tickets"), title: t("Support tickets") }, icon("ticket"), badge()), account),
+        h("span", { class: "gap" }), find, themeButton(), !help && bell(),
+        !small && h("a", { class: "tool tickets", href: "#/tickets", "aria-label": t("Support tickets"), title: t("Support tickets") }, icon("ticket"), badge()), account),
       u.seat && u.seat !== u.role && h("div", { class: "acting viewing" }, t("You are viewing the panel as a customer. Only your own websites, mail and files are shown."), btn(`Back to ${u.seat === "admin" ? "Admin" : "Reseller"} view`, () => { localStorage.removeItem("sora_view"); location.hash = "#/"; location.reload(); })),
-      state.me.acting_for && h("div", { class: "acting" }, t(`You are signed in as ${u.username}.`), btn(`Return to ${state.me.acting_for}`, goBack)),
+      help ? h("div", { class: "acting helping" }, h("span", null, t(`You are helping ${u.username} with ${help.name}.`)), btn("Back to my account", goBack)) : state.me.acting_for && h("div", { class: "acting" }, t(`You are signed in as ${u.username}.`), btn(`Return to ${state.me.acting_for}`, goBack)),
       news, h("main", null), h("div", { class: "status", role: "status" })),
-    h("nav", { class: "dock", "aria-label": t("Favourites") }, [home, HOSTING[0], HOSTING[1], HOSTING[2], HOSTING[3], u.role === "user" ? HOSTING[7] : ["accounts", "Accounts", "users", "account"]].map(item)));
+    h("nav", { class: "dock", "aria-label": t("Favourites") }, small ? groups[0][2].map(item) : [home, HOSTING[0], HOSTING[1], HOSTING[2], HOSTING[3], u.role === "user" ? HOSTING[6] : ["accounts", "Accounts", "users", "account"]].map(item)));
   root.replaceChildren(f);
   banners(news);
   let soon = 0;
@@ -181,8 +199,8 @@ let open = null;
 export function palette() {
   if (open || !state.me || document.querySelector("dialog[open]")) return;
   let list = [], at = 0, asked = 0, timer;
-  const pages = [["", "Overview", "home"], ...menu().flatMap((g) => g[2]), ["profile", "Profile and security", "user"], ["look", "Appearance", "brush"]].map(([p, l, i]) => ({ icon: i, name: t(l), words: l, note: t("Page"), run: () => go(p) }));
-  const tasks = [...actions.filter((a) => a.allowed()).map((a) => ({ icon: a.ic, name: t(a.label), words: a.label, note: t("Action"), run: a.fn })),
+  const pages = [["", "Overview", "home"], ...menu().flatMap((g) => g[2]), !state.me.help && ["profile", "Profile and security", "user"], ["look", "Appearance", "brush"]].filter(Boolean).map(([p, l, i]) => ({ icon: i, name: t(l), words: l, note: t("Page"), run: () => go(p) }));
+  const tasks = [...actions.filter((a) => !state.me.help && !state.me.user.helper && a.allowed()).map((a) => ({ icon: a.ic, name: typeof a.label === "function" ? a.label() : t(a.label), words: typeof a.label === "function" ? a.label() : a.label, note: t("Action"), run: a.fn })),
     { icon: Look.dark() ? "sun" : "moon", name: t(Look.dark() ? "Use light mode" : "Use dark mode"), words: "theme light dark mode", note: t("Action"), run: flip }];
   const input = h("input", { type: "text", role: "combobox", "aria-expanded": "true", "aria-controls": "found", "aria-label": t("Search"), placeholder: t("Search pages, websites, accounts, mailboxes"), spellcheck: "false", autocomplete: "off" });
   const ul = h("ul", { id: "found", role: "listbox", "aria-label": t("Results") });
@@ -199,7 +217,7 @@ export function palette() {
     const own = [...pages.filter(fit), ...tasks.filter(fit)];
     list = own; at = 0; draw();
     clearTimeout(timer);
-    if (!q) return;
+    if (!q || state.me.help || state.me.user.helper) return;
     timer = setTimeout(async () => {
       const found = await get(`/search?q=${encodeURIComponent(q)}`).catch(() => []);
       if (n !== asked) return;

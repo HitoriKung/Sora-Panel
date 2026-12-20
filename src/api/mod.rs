@@ -10,6 +10,8 @@ mod dashboard;
 mod cloud;
 mod commands;
 mod databases;
+mod door;
+mod helpers;
 mod deploys;
 mod domains;
 mod files;
@@ -19,6 +21,8 @@ mod mailserver;
 mod webmail;
 mod scans;
 mod search;
+mod safety;
+pub use safety::{ask, from_here, of as safety_of, rested};
 mod session;
 mod setup;
 mod site;
@@ -63,6 +67,27 @@ pub fn router(app: S) -> Router {
         .route("/cloud/backups/{id}/restore", post(cloud::restore))
         .route("/login", post(session::login))
         .route("/logout", post(session::logout))
+        .route("/passkey", post(door::key_ask))
+        .route("/passkey/enter", post(door::key_enter))
+        .route("/forgot", post(door::forgot))
+        .route("/forgot/look", post(door::reset_look))
+        .route("/forgot/reset", post(door::reset))
+        .route("/forgot/code", post(door::reset_code))
+        .route("/invite/look", post(helpers::look))
+        .route("/invite/join", post(helpers::join))
+        .route("/invite/accept", post(helpers::accept))
+        .route("/helpers", get(helpers::list).post(helpers::invite))
+        .route("/helpers/{id}", put(helpers::change).delete(helpers::remove))
+        .route("/helpers/{id}/link", post(helpers::renew))
+        .route("/help", get(helpers::shared))
+        .route("/help/{id}", delete(helpers::leave))
+        .route("/help/{id}/open", post(helpers::open))
+        .route("/reports", get(session::reports))
+        .route("/reports/{month}", get(session::report))
+        .route("/reports/{month}/send", post(session::send_report))
+        .route("/me/passkeys", get(door::keys).post(door::key_add))
+        .route("/me/passkeys/begin", post(door::key_begin))
+        .route("/me/passkeys/{id}", put(door::key_rename).delete(door::key_remove))
         .route("/me", get(session::me).put(session::profile))
         .route("/me/prefs", put(session::prefs))
         .route("/notes", get(notes::list).delete(notes::clear))
@@ -72,6 +97,10 @@ pub fn router(app: S) -> Router {
         .route("/notes/push/test", post(notes::push_test))
         .route("/notes/{id}", delete(notes::remove))
         .route("/me/password", post(session::password))
+        .route("/me/safety", get(safety::get).put(safety::put))
+        .route("/me/sure", post(safety::confirm))
+        .route("/me/codes", post(safety::make_codes))
+        .route("/me/activity", get(safety::activity))
         .route("/me/totp", post(session::totp))
         .route("/me/sessions", get(session::sessions).delete(session::end_sessions))
         .route("/me/tokens", get(session::tokens).post(session::create_token))
@@ -119,6 +148,8 @@ pub fn router(app: S) -> Router {
         .route("/databases/{id}/users", post(databases::add_user))
         .route("/databases/{id}/query", post(databases::query))
         .route("/databases/{id}/schema", get(databases::schema))
+        .route("/databases/{id}/slow", get(databases::slow).delete(databases::clear_slow))
+        .route("/databases/{id}/index", post(databases::add_index))
         .route("/databases/{id}/phpmyadmin", post(databases::phpmyadmin))
         .route("/databases/{id}/export", get(databases::export))
         .route("/databases/{id}/import", post(databases::import).layer(DefaultBodyLimit::disable()))
@@ -251,7 +282,7 @@ fn asset(name: &str) -> Response {
         ($($n:literal)*) => { match name { $($n => Some(include_bytes!(concat!("../../ui/", $n)) as &'static [u8]),)* _ => None } };
     }
     let name = if name == "favicon.ico" { "logo.svg" } else { name };
-    let Some(body) = files!("index.html" "app.css" "core.js" "pages.js" "site.js" "guides.js" "plans.js" "admin.js" "look.js" "editor.js" "th.js" "install.js" "shell.js" "more.js" "apps.js" "files.js" "code.js" "dash.js" "studio.js" "care.js" "import.js" "protect.js" "instance.js" "bot.js" "tasks.js" "mcp.js" "bell.js" "sw.js" "logo.svg"
+    let Some(body) = files!("index.html" "app.css" "core.js" "pages.js" "site.js" "guides.js" "plans.js" "admin.js" "look.js" "editor.js" "th.js" "install.js" "shell.js" "more.js" "settings.js" "apps.js" "files.js" "code.js" "dash.js" "studio.js" "care.js" "import.js" "protect.js" "instance.js" "bot.js" "tasks.js" "mcp.js" "bell.js" "sw.js" "door.js" "keys.js" "helpers.js" "profile.js" "report.js" "logo.svg"
         "line-seed-400.woff2" "line-seed-700.woff2" "line-seed-800.woff2" "line-seed-license.txt") else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };

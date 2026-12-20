@@ -126,7 +126,7 @@ sh install.sh
 
 ### Lost password or phone
 
-This prints a new password and turns two-step sign in off. Add the username if it is not `admin`.
+This prints a new password, turns two-step sign in off and removes the networks and other limits set for this account. Add the username if it is not `admin`.
 
 ```sh
 sorapanel reset-admin --config /etc/sorapanel/config.toml
@@ -238,7 +238,7 @@ A plan limits disk, traffic, domains, databases, mailboxes, processor and memory
 - **Request filter:** turns away SQL injection, scripts in addresses, access to files outside of the website, known attacks on WordPress, web shells in uploads and attack tools before they reach a website. It can only record instead, and each website can let single paths through
 - **File check:** looks for foreign code in new files right away and in all files every day. Dangerous files can be put in quarantine, by hand or automatically. Foreign code can be taken out of a PHP file, and the original is kept
 - **Security:** one page with everything that was stopped or found, for a customer's own websites, a reseller's customers or the whole server
-- **Protection:** every visitor address has a share of connections and requests. Floods, slow connections and password guessing are stopped, and whoever keeps trying is blocked for a while in the firewall of Linux (nftables). Networks on the DROP list of Spamhaus are kept out, and password guessing for SSH can be stopped too (off at first). See **Server > Protection**
+- **Protection:** every visitor address has a share of connections and requests. Floods, slow connections and password guessing are stopped, and whoever keeps trying is blocked for a while in the firewall of Linux (nftables). Networks on the DROP list of Spamhaus are kept out, and password guessing for SSH can be stopped too (off at first). See **Security and backups > Firewall**
 - **Announcements** at the top of the panel, with beginning and end, for everybody, customers or resellers
 - **Resource use:** accounts ranked by processor and memory over a day, a week or a month
 - **Overview:** load of the server, traffic, disk space and what needs attention, as graphs and tables, for administrators and customers
@@ -253,7 +253,14 @@ A plan limits disk, traffic, domains, databases, mailboxes, processor and memory
 - **MCP:** every customer can connect an AI such as Claude or ChatGPT to the own account, by signing in (OAuth) or with a key. A connection may only look, or look and change, which includes building websites and running commands. It reaches one account, has no tools to delete websites, databases or backups, and every change is written down. An administrator decides who may use it. AIs on the internet need the panel to be open under a domain with HTTPS
 - **API** for other programs, with tokens that can be read-only. The page **API access** lists the calls with examples
 - **Look:** four layouts (sidebar, icon bar, top menu, icon cards), light and dark, colours, English and Thai, quick search with Ctrl+K. Administrators and resellers choose the look their accounts begin with
-- Two-step sign in, sign-in throttling, activity log, a history of sign ins and failed attempts, signed-in devices that can be signed out one by one, and an email on a sign in from a new device or network
+- **Helpers:** customers invite somebody to work on chosen websites. They choose what is allowed (files, settings, databases, email, DNS) and can end it at any time. The helper has an account of their own and never sees the customer's password
+- **Passkeys:** sign in with a finger, a face or the code of the device. Needs HTTPS and a panel address with a name
+- **Forgotten passwords:** a link by email, or the code of two-step sign in for people who cannot open their mailbox. Two-step sign in is set up with a QR code or with the key as text, and comes with ten recovery codes
+- **Your own safety settings** under **Profile and security:** sign in only with a passkey, only from chosen networks or on one device at a time, sign out after a chosen time, ask for the password before important steps, choose the warnings and how they arrive, and see everything that happened in the account. The first page says what is still missing
+- **Speed of databases:** the page **Speed** of a database lists slow queries, says why they are slow and adds the index that helps with one click
+- **Monthly report** by email and in the panel: visitors, space, stopped attacks and backups
+- **Settings** of the server by subject, with a search: PHP limits, mail limits, passwords and sessions, who must use two-step sign in, what customers may do, protection and how long history is kept
+- Sign-in throttling, activity log, a history of sign ins and failed attempts, signed-in devices that can be signed out one by one, and an email on a sign in from a new device or network
 
 ## Moving in from Plesk or DirectAdmin
 
@@ -287,13 +294,13 @@ FTP uses "Explicit FTP over TLS", mail uses SSL/TLS on 993 (IMAP), 995 (POP3) an
 
 ## Protection against attacks
 
-The page **Server > Protection** shows who is blocked right now and why, and holds the limits.
+The page **Security and backups > Firewall** shows who is blocked right now and why. The limits are under **Server > Settings > Protection**.
 
 - One address may make 80 requests per second, with short peaks of 800, and hold 150 connections. Whoever keeps going over this is blocked for 10 minutes, longer when it happens again, up to a day.
 - 30 wrong passwords within 15 minutes, at the panel, FTP, mail or a protected folder, block an address for an hour. A single account is also guarded against guesses from many addresses.
 - Connections that send nothing, or an upload byte by byte, are ended. The name server limits its answers, so it cannot be used to attack others.
 - Addresses of Cloudflare are shared by many visitors. They get higher limits and are never blocked.
-- Trust the address of your own office, or turn the protection off, on the same page. Should you ever lock yourself out, `systemctl restart sorapanel` removes all automatic blocks.
+- Trust the address of your own office, on the same page, or turn the protection off in the settings. Should you ever lock yourself out, `systemctl restart sorapanel` removes all automatic blocks.
 - On Linux the ports of applications (20001 to 29999) are closed to the outside, because visitors use the domain. Programs of customers cannot send mail directly over port 25, only through the mail server of the panel.
 
 This stops attacks that try to exhaust the server. An attack that fills the whole network line has to be stopped by your hosting company or by a service in front of the server.
@@ -357,6 +364,8 @@ node tests/phpmyadmin.mjs http://127.0.0.1:8880 YOUR_ADMIN_PASSWORD
 `tests/bots.mjs` covers programs without a domain, Discord bots with a stand-in for Discord, the walls around applications and scheduled tasks.
 
 `tests/moving.mjs` makes backups as DirectAdmin and Plesk write them and imports them as administrator, reseller and customer. `tests/shield.mjs` covers the request filter, the check of new files, cleaning, incidents and the lists of the firewall. Both run on a fresh test panel on Linux as root.
+
+`tests/door.mjs` covers forgotten passwords, two-step sign in, recovery codes, passkeys, helpers, what people decide about their own account, slow queries, the monthly report and the settings of the server. It also needs `SORA_TEST_REPORTS=1` for the panel.
 
 `tests/linux.mjs` runs as root on a Linux server and checks the separation of accounts, links that lead out of a home, limits and PHP mail().
 

@@ -132,6 +132,7 @@ const ICONS = {
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   inbox: "M4 13l2.500-8h11l2.500 8v6H4zM4 13h4.500l1.500 2.500h4l1.500-2.500H20",
   send: "M21 3L10.500 13.500M21 3l-6.500 18-4-7.500L3 9.500z",
+  finger: "M6.5 17.5c.8-1.600 1-3.200 1-5.500a4.500 4.500 0 0 1 9 0c0 1.700-.1 3.300-.5 4.800M12 12c0 3.200-.5 5.700-1.800 8.200M14.700 20.300c.3-.9.6-1.700.8-2.600M4.200 14.500c.2-.8.3-1.600.3-2.500A7.500 7.500 0 0 1 16 5.700M18.400 8.200c.7 1.100 1.100 2.400 1.100 3.800 0 1.300-.1 2.600-.3 3.800",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0M12 3v2",
 };
 export const hasIcon = (n) => n in ICONS;
@@ -142,8 +143,15 @@ export const icon = (n) => {
 };
 
 // ---- API ----
-export async function api(method, path, body) {
+let touched = Date.now();
+for (const e of ["pointerdown", "keydown", "wheel", "touchmove"]) addEventListener(e, () => { touched = Date.now(); }, { passive: true, capture: true });
+/** Some accounts want their password again before important steps. Resolves true when it was right. */
+let asking;
+const sure = () => (asking ??= dialog({ title: "Confirm that it is you", text: "Enter your password to go on. It is not asked again for 10 minutes.", label: "Continue", fields: [{ name: "current", label: "Password", type: "password", generate: false, required: true, autocomplete: "current-password" }], submit: (v) => api("POST", "/me/sure", v) }).finally(() => { asking = null; }));
+export async function api(method, path, body, again) {
   const o = { method, headers: { "X-Sora": "1" } };
+  // Asked by the page itself while nobody is there: does not keep the session open.
+  if (state.me?.idle && Date.now() - touched > 60000) o.headers["X-Sora-Idle"] = "1";
   // Staff looking at the panel as a customer: the server answers as for a customer account.
   const as = localStorage.getItem("sora_view");
   if (as && (!state.me || state.me.user.username === as)) o.headers["X-Sora-View"] = "user";
@@ -153,6 +161,7 @@ export async function api(method, path, body) {
   try { r = await fetch("/api" + path, o); } catch { throw new Error("The panel did not answer. Check that it is still running."); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== "/login" && state.me) { state.me = null; document.querySelectorAll("dialog").forEach((d) => d.remove()); signedOut(j.error); }
+  if (r.status === 428 && !again) { if (await sure()) return api(method, path, body, true); throw new Error("Nothing was changed, because the password was not entered"); }
   if (!r.ok) throw new Error(j.error || `The request failed (${r.status})`);
   return j;
 }
@@ -393,6 +402,10 @@ export function quietList(rows, draw, o) {
   return h("div", null, search, h("div", { class: "llist" }, body));
 }
 export const facts = (list) => h("dl", { class: "facts" }, list.filter(Boolean).map(([k, v]) => [h("dt", null, t(k)), h("dd", null, v)]));
+/** Somebody who was invited may do only what was ticked. Everybody else may do everything here. */
+export const may = (right) => !state.me.help || state.me.help.rights.includes(right);
+/** The address of a folder on the files page. For somebody who was invited it starts at the website. */
+export const folderLink = (uid, path) => { const f = state.me.help?.folder; return `#/files/${uid}/${encodeURIComponent(f ? (path === f ? "" : path.startsWith(f + "/") ? path.slice(f.length + 1) : path) : path)}`; };
 export const staff = () => state.me.user.role !== "user";
 export const ownerCol = { label: "Account", cell: (r) => r.owner };
 
@@ -423,9 +436,9 @@ export function barChart(rows, name, { key = "hits", height } = {}) {
     for (let v = 0; v <= max; v += step) s.append(svg("line", { x1: L, x2: W, y1: y(v), y2: y(v), class: v ? "gl" : "gl base" }), svg("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, say(v)));
     rows.forEach((r, i) => {
       const x = L + i * bw + (bw - w) / 2, t = y(r[key]), rr = Math.min(4, w / 2, y(0) - t);
-      const show = () => { tip.replaceChildren(h("b", null, dayName(r.day)), tr(`${count(r.hits)} requests, ${size(r.bytes)}`)); tip.style.left = Math.min(W - 90, Math.max(90, x + w / 2)) + "px"; tip.style.top = Math.max(44, t - 8) + "px"; tip.style.opacity = 1; };
+      const show = () => { tip.replaceChildren(...[h("b", null, dayName(r.day)), r.visitors > 0 && h("div", null, tr(`${count(r.visitors)} visitors`)), h("div", null, tr(`${count(r.hits)} requests, ${size(r.bytes)}`))].filter(Boolean)); tip.style.left = Math.min(W - 90, Math.max(90, x + w / 2)) + "px"; tip.style.top = Math.max(44, t - 8) + "px"; tip.style.opacity = 1; };
       const hide = () => (tip.style.opacity = 0);
-      s.append(svg("rect", { class: "hit", x: L + i * bw, y: T, width: bw, height: H - T - B, tabindex: 0, "aria-label": `${dayName(r.day)}: ${r.hits}`, onmouseenter: show, onmouseleave: hide, onfocus: show, onblur: hide }));
+      s.append(svg("rect", { class: "hit", x: L + i * bw, y: T, width: bw, height: H - T - B, tabindex: 0, "aria-label": `${dayName(r.day)}: ${r[key]}`, onmouseenter: show, onmouseleave: hide, onfocus: show, onblur: hide }));
       s.append(svg("path", { class: "b", d: r[key] ? `M${x} ${y(0)}V${t + rr}q0 ${-rr} ${rr} ${-rr}H${x + w - rr}q${rr} 0 ${rr} ${rr}V${y(0)}z` : "" }));
       if (i % every === 0) s.append(svg("text", { x: x + w / 2, y: H - 6, "text-anchor": "middle" }, dayName(r.day)));
     });
@@ -461,7 +474,7 @@ export async function render(quietly) {
   const bar = quietly ? 0 : setTimeout(() => t === token && document.body.classList.add("busy"), 120);
   const slow = quietly ? 0 : setTimeout(() => t === token && main.replaceChildren(h("p", { class: "load" }, tr("Loading"))), empty ? 0 : 6000);
   let out;
-  try { out = await (!staff() && /^(accounts?|plans|branding|usage|announcements)$/.test(name) ? routes.missing : routes[name] || routes.missing)(...args); } catch (e) {
+  try { out = await (!staff() && /^(accounts?|plans|branding|usage|announcements|settings|firewall|mail-server|services|software|drive|activity|update)$/.test(name) ? routes.missing : routes[name] || routes.missing)(...args); } catch (e) {
     if (!state.me) { clearTimeout(bar); clearTimeout(slow); document.body.classList.remove("busy"); return; }
     out = [head("This page could not be loaded"), h("div", { class: "note bad" }, tr(e.message)), btn("Try again", () => render())];
   }

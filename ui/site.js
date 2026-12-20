@@ -1,5 +1,5 @@
 // Websites: the list, adding one, and everything about one website in clear sections.
-import { state, h, t, icon, get, post, put, del, size, count, when, siteUrl, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, listPanel, panel, facts, staff, ownerCol, days, barChart, page, widget, wlist, hueOf, letter, every, go, refresh, field, values, openEditor, popup, quietList, listRow } from "./core.js";
+import { state, h, t, icon, get, post, put, del, size, count, when, siteUrl, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, listPanel, panel, facts, staff, ownerCol, days, barChart, page, widget, wlist, hueOf, letter, every, go, refresh, field, values, may, folderLink, openEditor, popup, quietList, listRow } from "./core.js";
 import { action } from "./shell.js";
 import { github } from "./instance.js";
 import { health, maintenance } from "./care.js";
@@ -123,6 +123,8 @@ const SECTIONS = [
   ["", "Overview", "home"], ["domain", "Domain and HTTPS", "lock"], ["php", "PHP", "code", (d) => d.mode === "php"], ["settings", "Type and folder", "gear"],
   ["security", "Security", "shield"], ["errors", "Error pages", "warn", (d) => d.mode === "php" || d.mode === "static"], ["stats", "Visitors and logs", "pulse"], ["addons", "Add-ons", "spark", (d) => d.mode === "php" || d.mode === "static"],
 ];
+/** Sections that somebody who was invited may open. */
+const allowed = (k) => !state.me.help || k === "" || (k === "stats" ? may("files") || may("settings") : k === "addons" ? false : may("settings"));
 const MOVED = { https: "domain", redirects: "domain", protect: "security", health: "security", traffic: "stats", logs: "stats", github: "addons", wordpress: "addons", laravel: "addons" };
 const ADDONS = [
   ["wordpress", "WordPress", "W", "#21759b", "A website or blog you edit in the browser. Installed with a database of its own.", (d) => d.mode === "php"],
@@ -132,7 +134,7 @@ const ADDONS = [
 page("site", async (id, tab = "", sub) => {
   if (MOVED[tab]) { sub = ["github", "wordpress", "laravel"].includes(tab) ? tab : tab === "logs" ? sub : undefined; tab = MOVED[tab]; }
   const x = await get(`/domains/${id}`), d = x.domain, alias = d.kind === "alias", addons = ADDONS.filter((a) => a[5](d));
-  const list = alias ? [] : SECTIONS.filter(([, , , when]) => !when || when(d));
+  const list = alias ? [] : SECTIONS.filter(([, , , when]) => !when || when(d)).filter(([k]) => allowed(k));
   if (!list.some(([k]) => k === tab)) tab = "";
   const body = alias ? h("div", { class: "note" }, t("This alias shows the website of its main domain and follows its settings.")) : await SITE[tab](d, x, sub, addons);
   const url = siteUrl(d.name, d.ssl_type);
@@ -141,7 +143,7 @@ page("site", async (id, tab = "", sub) => {
     ["Delete website", "trash", () => removeSite(d, () => go("sites")), { danger: true }],
   ]);
   return [
-    back("#/sites", "Websites"),
+    !state.me.help && back("#/sites", "Websites"),
     h("div", { class: "shead" },
       h("span", { class: "sav", style: `--hue:${hueOf(d.name)}`, "aria-hidden": "true" }, d.name[0].toUpperCase()),
       h("div", { class: "sname" }, h("h1", null, d.name),
@@ -153,8 +155,8 @@ page("site", async (id, tab = "", sub) => {
           staff() && h("span", { class: "muted small" }, t(`Account: ${d.owner}`)))),
       h("div", { class: "row sacts" },
         h("a", { class: "btn main", href: url, target: "_blank", rel: "noopener" }, icon("link"), t("Open website")),
-        !alias && h("a", { class: "btn", href: `#/files/${d.user_id}/${encodeURIComponent(d.docroot)}` }, icon("folder"), t("Files")),
-        btn("More", more, { icon: "dots", iconOnly: true }))),
+        !alias && may("files") && h("a", { class: "btn", href: folderLink(d.user_id, d.docroot) }, icon("folder"), t("Files")),
+        !state.me.help && btn("More", more, { icon: "dots", iconOnly: true }))),
     list.length ? h("div", { class: "site" },
       h("nav", { class: "snav", "aria-label": t("Website") }, list.map(([k, l, ic]) => h("a", { href: `#/site/${id}${k ? "/" + k : ""}`, "aria-current": k === tab ? "page" : null }, icon(ic), h("span", null, t(l))))),
       h("div", { class: "smain" }, body)) : body,
@@ -169,33 +171,33 @@ async function overview(d, x) {
   get(`/domains/${d.id}/check`).then((c) => {
     const found = c.items.filter((i) => i.level in LEVEL).sort((a, b) => LEVEL[a.level] - LEVEL[b.level]), bad = found.filter((i) => i.level === "bad").length;
     check.replaceWith(found.length ? h("div", null, h("p", { class: "verdict " + (bad ? "bad" : "warn") }, t(bad ? (bad === 1 ? "1 problem found" : `${bad} problems found`) : found.length === 1 ? "1 thing can be improved" : `${found.length} things can be improved`)),
-      wlist(found.slice(0, 4).map((i) => [`#/site/${d.id}/security`, h("span", { class: "flag " + i.level }, icon(i.level === "bad" ? "warn" : "spark")), t(i.title), null, icon("right")]), ""))
+      wlist(found.slice(0, 4).map((i) => [settings && `#/site/${d.id}/security`, h("span", { class: "flag " + i.level }, icon(i.level === "bad" ? "warn" : "spark")), t(i.title), null, icon("right")]), ""))
       : h("div", { class: "empty calm" }, h("span", { class: "flag good" }, icon("check")), h("b", null, t("Everything looks fine")), t("Domain, HTTPS, files, PHP and the start page were checked.")));
   }, (e) => check.replaceWith(h("p", { class: "muted" }, t(e.message))));
   const dns = d.kind === "domain" ? d.id : d.parent_id;
-  const files = `#/files/${d.user_id}/${encodeURIComponent(d.docroot)}`;
+  const files = folderLink(d.user_id, d.docroot), all = !state.me.help, settings = may("settings");
   return [
     h("div", { class: "stiles" },
       tile("Status", t(d.closed ? "Maintenance" : d.status === "active" ? "Online" : "Suspended"), null, d.closed ? "warn" : d.status === "active" ? "good" : "bad"),
-      tile("HTTPS", t(d.ssl_type ? "On" : "Off"), d.ssl_type ? t(`Until ${d.ssl_expires}`) : h("a", { href: `#/site/${d.id}/domain` }, t("Turn on")), d.ssl_type ? "good" : "warn"),
-      tile(d.mode === "php" ? "PHP version" : "Type", d.mode === "php" ? d.php_version || state.me.php[0] || "-" : t(MODE[d.mode]), d.mode === "php" && h("a", { href: `#/site/${d.id}/php` }, t("Settings"))),
+      tile("HTTPS", t(d.ssl_type ? "On" : "Off"), d.ssl_type ? t(`Until ${d.ssl_expires}`) : settings && h("a", { href: `#/site/${d.id}/domain` }, t("Turn on")), d.ssl_type ? "good" : "warn"),
+      tile(d.mode === "php" ? "PHP version" : "Type", d.mode === "php" ? d.php_version || state.me.php[0] || "-" : t(MODE[d.mode]), d.mode === "php" && settings && h("a", { href: `#/site/${d.id}/php` }, t("Settings"))),
       tile("Visitors, 14 days", count(hits), t(`${size(bytes)} transferred`))),
     h("div", { class: "bento" },
-      widget("w8", "Visitors, last 14 days", "pulse", 170, barChart(stats, "Requests", { key: "hits", height: 190 }), h("a", { class: "more", href: `#/site/${d.id}/stats` }, t("Details"))),
-      widget("w4", "Health", "shield", 150, check, h("a", { class: "more", href: `#/site/${d.id}/security` }, t("Details"))),
+      widget("w8", "Visitors, last 14 days", "pulse", 170, barChart(stats, "Requests", { key: "hits", height: 190 }), allowed("stats") && h("a", { class: "more", href: `#/site/${d.id}/stats` }, t("Details"))),
+      widget("w4", "Health", "shield", 150, check, settings && h("a", { class: "more", href: `#/site/${d.id}/security` }, t("Details"))),
       widget("w8", "About this website", "list", 255, facts([
         ["Address", h("a", { href: siteUrl(d.name, d.ssl_type), target: "_blank", rel: "noopener" }, d.name)],
-        d.mode === "redirect" ? ["Sends visitors to", d.redirect_url] : d.mode === "proxy" ? ["Application", x.apps.find((a) => a.id === d.app_id)?.name || t("None chosen")] : ["Website folder", h("a", { href: files }, h("code", null, d.docroot))],
+        d.mode === "redirect" ? ["Sends visitors to", d.redirect_url] : d.mode === "proxy" ? ["Application", x.apps.find((a) => a.id === d.app_id)?.name || t("None chosen")] : ["Website folder", may("files") ? h("a", { href: files }, h("code", null, d.docroot)) : h("code", null, d.docroot)],
         ["Type", t(MODE[d.mode])],
-        ["HTTPS", d.ssl_type ? t(`Valid until ${d.ssl_expires}`) : h("a", { href: `#/site/${d.id}/domain` }, t("Turn on HTTPS"))],
+        ["HTTPS", d.ssl_type ? t(`Valid until ${d.ssl_expires}`) : settings ? h("a", { href: `#/site/${d.id}/domain` }, t("Turn on HTTPS")) : t("Off")],
         x.children.length > 0 && ["Other names", x.children.map((c) => c.name).join(", ")],
         staff() && ["Account", d.owner],
         ["Added", when(d.created_at)],
       ])),
       widget("w4", "Shortcuts", "spark", 305, h("div", { class: "quick" }, [
-        ["Files", "folder", 75, files], ["Databases", "db", 160, "#/databases"], ["Email", "mail", 235, "#/email"],
-        ["DNS", "dns", 190, `#/dns/${dns}`], ["Backups", "box", 20, "#/backups"], ["Logs", "list", 265, `#/site/${d.id}/stats`],
-      ].map(([l, ic, hue, href]) => h("a", { href, style: `--hue:${hue}` }, h("span", { class: "q" }, icon(ic)), h("span", null, t(l))))))),
+        may("files") && ["Files", "folder", 75, files], may("databases") && ["Databases", "db", 160, "#/databases"], may("email") && ["Email", "mail", 235, "#/email"],
+        may("dns") && ["DNS", "dns", 190, `#/dns/${dns}`], all && ["Backups", "box", 20, "#/backups"], allowed("stats") && ["Logs", "list", 265, `#/site/${d.id}/stats`],
+      ].filter(Boolean).map(([l, ic, hue, href]) => h("a", { href, style: `--hue:${hue}` }, h("span", { class: "q" }, icon(ic)), h("span", null, t(l))))))),
   ];
 }
 
@@ -431,7 +433,7 @@ async function laravel(d) {
         h("div", { class: "row", style: "margin-top:1rem" },
           btn(busy ? "Working" : "Make ready", () => run({ action: "prepare" }, "Preparing the project"), { class: "main", disabled: busy || !x.allowed, icon: "spark" }),
           btn("Edit .env", () => openEditor(d.user_id, `${x.project}/.env`), { icon: "edit" }),
-          h("a", { class: "btn", href: `#/files/${d.user_id}/${encodeURIComponent(x.project)}` }, icon("folder"), t("Files"))),
+          h("a", { class: "btn", href: folderLink(d.user_id, x.project) }, icon("folder"), t("Files"))),
       ]),
       panel("Scheduler", [
         h("p", null, t("Runs php artisan schedule:run every minute, so the tasks in your schedule happen on time.")),

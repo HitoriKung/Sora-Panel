@@ -1,11 +1,11 @@
 // Security: attacks on websites that were stopped, dangerous files that were found, and how strict the filter is.
-import { state, h, t, get, post, put, count, when, toast, act, btn, tag, dialog, formPanel, listPanel, table, panel, head, staff, page, every, refresh, dayName, scale, svg } from "./core.js";
+import { state, h, t, icon, get, post, put, count, when, toast, act, btn, tag, dialog, listPanel, table, panel, head, staff, page, every, refresh, dayName, scale, svg } from "./core.js";
 
 /** Both parts of the security pages. */
 export const parts = (now, files) => h("nav", { class: "tabs", "aria-label": t("Security") }, [["", "Incidents"], ["files", "File check"]].map(([p, l]) => h("a", { href: `#/security${p && "/" + p}`, "aria-current": p === now ? "page" : null }, t(l), p === "files" && files > 0 && h("b", { class: "badge" }, count(files)))));
 
 const DONE = { stopped: ["Blocked", "good"], seen: ["Only recorded", "warn"], found: ["Needs a look", "bad"], quarantine: ["In quarantine", "good"], cleaned: ["Cleaned", "good"] };
-const MODE = { on: "Block attacks", watch: "Only record them", off: "Off" };
+export const MODE = { on: "Block attacks", watch: "Only record them", off: "Off" };
 
 function perDay(days) {
   const m = new Map(days.map((d) => [d.day, d.requests])), rows = [];
@@ -40,7 +40,7 @@ export async function incidents() {
   every(30000, () => document.querySelector("dialog[open],details[open]") || refresh());
   const site = (id) => x.sites.find((s) => s.id === id), path = (p) => p.split("?")[0];
   const tile = (n, label, href, kind) => h(href ? "a" : "div", { class: "kpi" + (kind ? " " + kind : ""), href }, h("span", { class: "kt" }, t(label)), h("b", { class: "num" }, count(n)));
-  return [head("Security", "Attacks on websites and dangerous files, newest first."), parts("", x.files),
+  return [head("Security", "Attacks on websites and dangerous files, newest first.", admin && h("a", { class: "btn", href: "#/settings/security" }, icon("gear"), t("Settings"))), parts("", x.files),
     off && h("div", { class: "note bad" }, t("The filter for dangerous requests is off. Attacks reach the websites.")),
     h("div", { class: "kpis" }, tile(week, "Attacks in 7 days"), tile(x.files, "Files that need a look", "#/security/files"), admin && x.blocked != null && tile(x.blocked, "Addresses blocked now", "#/firewall")),
     week > 0 && panel("Blocked requests per day", perDay(x.days)),
@@ -55,12 +55,7 @@ export async function incidents() {
       { label: "Website", cell: (s) => h("a", { class: "name", href: `#/site/${s.id}` }, s.name) }, ...(many ? [{ label: "Account", cell: (s) => s.owner }] : []),
       { label: "Attacks in 7 days", num: 1, cell: (s) => count(s.stopped) }, { label: "Filter", cell: (s) => [tag(off || s.shield.off ? "Off" : x.settings.mode === "watch" ? "Only recorded" : "On", off || s.shield.off ? "bad" : "good"), (s.shield.skip || []).length > 0 && h("span", { class: "small muted" }, " ", t(`${s.shield.skip.length} paths not checked`))] },
       { acts: 1, cell: (s) => btn("Settings", () => tune(s), { class: "quiet" }) },
-    ], { title: "", text: "" }, { find: (s) => s.name + s.owner }),
-    admin && formPanel("Protection of all websites", [
-      { name: "shield", label: "Dangerous requests", type: "select", value: x.settings.mode, options: Object.entries(MODE), hint: "Finds SQL injection, scripts in addresses, access to files outside of the website, known attacks on WordPress, uploads of programs for attackers and attack tools." },
-      { name: "upload", label: "Check new files right away", type: "check", value: x.settings.upload, hint: "Files from the file manager, FTP, websites and imports." },
-      { name: "auto", label: "Put dangerous files in quarantine by themselves", type: "check", value: x.settings.auto, hint: "Only files that are surely dangerous. The owner is told and can put them back." },
-    ], async (v) => { await put("/scans", v); toast("Settings saved"); refresh(); })];
+    ], { title: "", text: "" }, { find: (s) => s.name + s.owner })];
 }
 
 /** Show what cleaning takes out, then do it. */

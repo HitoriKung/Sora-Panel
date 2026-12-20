@@ -269,8 +269,10 @@ const zoneName = () => { const m = -new Date().getTimezoneOffset(), p = (n) => S
 const often = (p) => ({ "6h": `Every 6 hours, from ${p.at}`, "12h": `Every 12 hours, from ${p.at}`, day: `Every day at ${p.at}`, week: `Every ${WEEK[p.day]} at ${p.at}`, month: `Day ${p.day} of every month at ${p.at}` })[p.every];
 const WHAT = [["all", "Files and databases"], ["sql", "Databases only (SQL)"], ["files", "Files only"]];
 const SORT = { all: ["Complete", ""], sql: ["SQL", "good"], files: ["Files", "plain"], import: ["Imported", "warn"] };
+/** Only the schedule of the whole server, for the settings. */
+export const serverBackups = (x) => autoBackups(x, true);
 /** Automatic backups: the schedule of the server, and those of the accounts. */
-function autoBackups(x) {
+function autoBackups(x, only) {
   const admin = state.me.user.role === "admin", mine = x.accounts.find((a) => a.user_id === state.me.user.id);
   const ask = async (p, all) => {
     const owner = all || p ? [] : await ownerField("Account to back up"), v0 = p || { every: "day", at: "03:00", day: 1 };
@@ -287,10 +289,10 @@ function autoBackups(x) {
   const next = (p) => when(new Date(p.next * 1000).toISOString().slice(0, 19).replace("T", " "));
   const line = (title, p, all, can, none) => h("div", { class: "autoline" }, h("span", { class: "flag" + (p ? " good" : "") }, icon("clock")), h("div", null, h("b", null, title), h("div", { class: "muted" }, p ? t(often(p)) : t(none), p && p.kind && p.kind !== "all" && [" ", tag(...SORT[p.kind])]), p && h("div", { class: "small muted" }, t(`Next backup: ${next(p)}`), " · ", t(`${p.keep || x.most} are kept`)), p?.status === "failed" && h("div", { class: "small wrong" }, t("The last one failed: "), t(p.note))),
     can && h("div", { class: "row" }, p && btn("Turn off", () => off(p, all), { class: "quiet" }), btn(p ? "Change" : "Set a schedule", () => ask(p, all), { class: p ? "" : "main", icon: "clock" })));
-  return h("section", { class: "panel" }, h("header", null, h("h2", null, t("Automatic backups")), staff() && btn("Schedule for an account", () => ask(), { icon: "plus" })), h("div", { class: "autolines" },
+  return h("section", { class: "panel" }, h("header", null, h("h2", null, t("Automatic backups")), staff() && !only && btn("Schedule for an account", () => ask(), { icon: "plus" })), h("div", { class: "autolines" },
     admin ? line(t("All accounts"), x.server, true, true, "Off. Turn this on so that nobody loses data.") : x.server && line(t("By your hosting provider"), x.server, true, false),
-    !staff() && line(t("My schedule"), mine, false, true, "Off. Choose a time and your files and databases are saved by themselves."),
-    staff() && x.accounts.map((p) => line(p.owner, p, false, true))));
+    !only && !staff() && line(t("My schedule"), mine, false, true, "Off. Choose a time and your files and databases are saved by themselves."),
+    !only && staff() && x.accounts.map((p) => line(p.owner, p, false, true))));
 }
 page("backups", async () => {
   const [rows, drive, plan] = await Promise.all([get("/backups"), cloudCopies(), get("/backups/schedule")]);

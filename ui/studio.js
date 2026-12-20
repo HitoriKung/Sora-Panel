@@ -1,5 +1,5 @@
 // Databases: a list of them, and a workspace for each with a table editor, an SQL editor and everything needed to connect.
-import { state, h, t, icon, get, post, put, del, upload, size, count, toast, act, btn, quiet, tag, dialog, confirmDo, staff, head, page, go, refresh, popup, field, values, quietList, listRow, face, cells, copyText } from "./core.js";
+import { state, h, t, icon, get, post, put, del, upload, size, count, toast, act, btn, quiet, tag, dialog, confirmDo, staff, when, head, page, go, refresh, popup, field, values, quietList, listRow, face, cells, copyText } from "./core.js";
 import { ownerField } from "./pages.js";
 import { editor } from "./editor.js";
 import { choice } from "./dash.js";
@@ -37,7 +37,7 @@ page("databases", async () => {
     state: h("span", { class: "muted" }, t(d.users.length === 1 ? "1 user" : `${d.users.length} users`)),
     acts: [x.running && hasPma(x.phpmyadmin) && quiet("Open phpMyAdmin", "link", () => openPma(d, x.phpmyadmin)), btn(`More for ${d.name}`, (e) => popup(e, [["Open", "table", () => go(`db/${d.id}`)], ["SQL editor", "code", () => go(`db/${d.id}/sql`)], ["Connection details", "key", () => go(`db/${d.id}/connect`)], 0, ["Export as SQL", "down", () => exportLink(d)], ["Import an SQL file", "up", () => importDb(d)], 0, ["Delete", "trash", () => removeDb(d, refresh), { danger: 1 }]]), { icon: "dots", iconOnly: true, class: "quiet" })] });
   return [
-    head("Databases", "Look into your tables and choose who can use them.", x.databases.length > 0 && btn("Create database", add, { class: "main", icon: "plus", disabled: !x.running })),
+    head("Databases", "Look into your tables and choose who can use them.", !state.me.help && x.databases.length > 0 && btn("Create database", add, { class: "main", icon: "plus", disabled: !x.running })),
     !x.running && h("div", { class: "note warn" }, state.me.user.role === "admin" ? [t("The database server is not running."), " ", h("a", { href: "#/software" }, t("Install MariaDB")), " ", h("a", { href: "#/services" }, t("Check the services"))] : t("The database server is not running. Please contact your hosting provider.")),
     quietList(x.databases, row, { find: (d) => d.name + " " + d.owner, empty: ["db", "No databases yet", "Create one for WordPress or your own PHP application.", btn("Create database", add, { class: "main", icon: "plus", disabled: !x.running })] })];
 });
@@ -114,7 +114,7 @@ page("db", async (id, part = "", name = "") => {
       side.replaceChildren(h("header", null, h("h2", null, t("Tables")), btn("New table", createTable, { class: "quiet", icon: "plus", iconOnly: true })), h("label", { class: "stu-find" }, h("span", { class: "sr" }, t("Find a table")), icon("search"), h("input", { type: "search", placeholder: t("Find a table"), value: want, oninput: (e) => { want = e.target.value.trim().toLowerCase(); drawNames(); } })), names);
       drawNames();
     } else if (part === "sql") savedList(); else side.replaceChildren();
-    stu.classList.toggle("noside", part === "connect" || (part === "sql" ? !me.side : innerWidth <= 800 || !tables.length)); // on a phone the overview is the list of tables
+    stu.classList.toggle("noside", part === "connect" || part === "speed" || (part === "sql" ? !me.side : innerWidth <= 800 || !tables.length)); // on a phone the overview is the list of tables
   }
   const dropTable = async (x) => { if (await confirmDo(`Delete table ${x.name}?`, "The table and all rows in it are deleted for good.", "Delete table", () => run(`DROP ${x.view === "1" ? "VIEW" : "TABLE"} ${q(x.name)}`), "Table deleted")) to("", ""); };
   const emptyTable = async (x) => { if (await confirmDo(`Empty table ${x.name}?`, "All rows are deleted for good. The table itself stays.", "Delete all rows", () => run(`TRUNCATE TABLE ${q(x.name)}`), "All rows were deleted")) again(); };
@@ -346,10 +346,40 @@ page("db", async (id, part = "", name = "") => {
         h("section", { class: "panel" }, h("header", null, h("h2", null, t("Code for your website"))), h("div", { class: "body" }, choice("Language", Object.keys(SAMPLE).map((k) => [k, k]), "PHP", pick), h("div", { class: "snipbox", style: "margin:.8rem 0 0" }, code, quiet("Copy", "copy", () => copyText(code.textContent))))))));
   }
 
+  // ---- Slow queries ----
+  async function speedView() {
+    bar(h("div", { class: "stu-name" }, h("h2", null, t("Slow queries"))), h("span", { class: "gap" }));
+    body.replaceChildren(h("p", { class: "load pad" }, t("Looking at the queries")));
+    const x = await get(`/databases/${id}/slow`).catch((e) => ({ error: e.message }));
+    if (part !== "speed" || !body.isConnected && stu.isConnected) return;
+    if (x.error) return body.replaceChildren(h("div", { class: "note bad", style: "margin:1rem" }, t(x.error)));
+    const list = x.queries, indexes = list.flatMap((y) => y.index).filter((y, i, a) => a.findIndex((z) => z.sql === y.sql) === i), ms = (n) => (n >= 10000 ? t(`${Math.round(n / 1000)} s`) : n >= 1000 ? t(`${(n / 1000).toFixed(1)} s`) : t(`${n} ms`));
+    const forget = async () => { if (await confirmDo("Start over?", "The list is emptied and fills again with what is slow from now on.", "Empty the list", () => del(`/databases/${id}/slow`), "The list is empty")) speedView(); };
+    const addIndex = async (y) => {
+      const r = await dialog({ title: `Add an index to ${y.table}?`, text: "An index is like the one at the end of a book: the database finds the rows without reading all of them. Your data stays as it is. Adding one to a large table can take a few minutes, and writing to the table waits until it is done.", label: "Add index", body: h("code", { class: "secret sqlcode" }, y.sql), submit: () => post(`/databases/${id}/index`, { table: y.table, columns: y.columns }) });
+      if (r) { toast(r.running ? "The index is being added. This page shows when it is done." : "Index added"); speedView(); }
+    };
+    const card = (y) => h("details", { class: "slowq" }, h("summary", null,
+      h("code", { class: "oneline" }, y.sql), h("span", { class: "sq-n" }, h("b", { class: "num" }, ms(y.avg_ms)), h("small", { class: "muted" }, t("on average"))), h("span", { class: "sq-n" }, h("b", { class: "num" }, count(y.n)), h("small", { class: "muted" }, t(y.n === 1 ? "time" : "times"))), icon("chev")),
+      h("div", { class: "sq-b" }, h("pre", { class: "snip" }, y.sql),
+        h("p", { class: "small muted" }, t(`Slowest ${ms(y.max_ms)}, last seen ${when(y.at)}`), " · ", t(`looked at ${count(y.looked)} rows to return ${count(y.sent)}`)),
+        h("ul", { class: "sq-t" }, y.tips.map((z) => h("li", null, t(z)))),
+        y.index.map((z) => h("div", { class: "sq-i" }, h("span", { class: "flag good" }, icon("spark")), h("div", null, h("b", null, t(`An index on ${z.columns.map((c) => c[0]).join(", ")} would help`)), h("code", { class: "small" }, z.sql)), btn("Add index", () => addIndex(z), { class: "main" })))));
+    if (x.job?.state === "running") { const timer = setInterval(async () => { if (!body.isConnected) return clearInterval(timer); const z = await get(`/databases/${id}/slow`).catch(() => null); if (z && z.job?.state !== "running") { clearInterval(timer); speedView(); } }, 4000); }
+    bar(h("div", { class: "stu-name" }, h("h2", null, t("Slow queries")), h("span", { class: "muted small" }, t(`Everything that took longer than half a second, kept for ${x.days} days`))), h("span", { class: "gap" }), btn("Refresh", speedView, { icon: "redo", class: "quiet" }), list.length > 0 && btn("Start over", forget, { class: "quiet" }));
+    body.replaceChildren(h("div", { class: "stu-slow" }, ...[
+      x.job?.state === "running" && h("div", { class: "note" }, t("An index is being added. The page renews itself when it is done.")),
+      x.job?.state === "failed" && h("div", { class: "note bad" }, t("The last index could not be added: "), x.job.msg || ""),
+      list.length > 0 && h("div", { class: "sq-sum" }, h("div", null, h("b", { class: "num" }, count(list.length)), h("span", null, t(list.length === 1 ? "slow query" : "slow queries"))), h("div", null, h("b", { class: "num" }, ms(list.reduce((a, y) => a + y.total_ms, 0))), h("span", null, t("spent on them"))), h("div", null, h("b", { class: "num" }, count(indexes.length)), h("span", null, t(indexes.length === 1 ? "index to add" : "indexes to add")))),
+      list.length ? h("section", { class: "panel sq-l" }, list.map(card)) : h("div", { class: "lempty bare" }, h("span", { class: "lface big" }, icon("pulse")), h("h2", null, t("Nothing was slow")), h("p", { class: "muted" }, t("Queries that take longer than half a second show up here, with the reason and what would help."))),
+    ].filter(Boolean)));
+  }
+
   // ---- Frame ----
   async function main() {
     if (part === "sql") return sqlView();
     if (part === "connect") return connectView();
+    if (part === "speed") return speedView();
     const x = name && tables.find((y) => y.name === name);
     if (x) return tableView(x);
     bar(h("div", { class: "stu-name" }, h("h2", null, t("All tables")), h("span", { class: "muted small num" }, size(d.size))), h("span", { class: "gap" }), tables.length > 0 && btn("New table", createTable, { class: "main", icon: "plus" }));
@@ -362,10 +392,10 @@ page("db", async (id, part = "", name = "") => {
       tables.length ? h("div", { class: "stu-tables" }, big.map(row)) : broken ? "" : h("div", { class: "lempty bare" }, h("span", { class: "lface big" }, icon("table")), h("h2", null, t("No tables yet")), h("p", { class: "muted" }, t("Create the first one here, or import an SQL file you already have.")), h("div", { class: "row" }, btn("New table", createTable, { class: "main", icon: "plus" }), btn("Import an SQL file", () => importDb(d), { icon: "up" }))));
   }
   const nav = (p, ic, l) => h("a", { href: at(p), "aria-current": p === part || (p === "" && part === "table") ? "page" : null }, icon(ic), h("span", null, t(l)));
-  const menu = (e) => popup(e, [hasPma(list.phpmyadmin) && ["Open phpMyAdmin", "link", () => openPma(d, list.phpmyadmin)], ["Export as SQL", "down", () => exportLink(d)], ["Import an SQL file", "up", () => importDb(d)], 0, ["Delete database", "trash", () => removeDb(d, () => go("databases")), { danger: 1 }]]);
+  const menu = (e) => popup(e, [hasPma(list.phpmyadmin) && ["Open phpMyAdmin", "link", () => openPma(d, list.phpmyadmin)], ["Export as SQL", "down", () => exportLink(d)], ["Import an SQL file", "up", () => importDb(d)], !state.me.help && 0, !state.me.help && ["Delete database", "trash", () => removeDb(d, () => go("databases")), { danger: 1 }]]);
   const stu = h("section", { class: "ide studio" }, h("header", { class: "stu-bar" },
     h("a", { class: "btn quiet", href: "#/databases", title: t("All databases"), "aria-label": t("All databases") }, icon("back")), h("div", { class: "stu-db" }, h("h1", { class: "oneline" }, d.name), staff() && h("span", { class: "small muted" }, d.owner)),
-    h("nav", { class: "stu-tabs", "aria-label": t("Database") }, nav("", "table", "Tables"), nav("sql", "code", "SQL"), nav("connect", "key", "Connect")), btn("More", menu, { icon: "dots", iconOnly: true, class: "quiet" })), side, h("div", { class: "ide-main" }, top, body));
+    h("nav", { class: "stu-tabs", "aria-label": t("Database") }, nav("", "table", "Tables"), nav("sql", "code", "SQL"), nav("speed", "pulse", "Speed"), !state.me.help && nav("connect", "key", "Connect")), btn("More", menu, { icon: "dots", iconOnly: true, class: "quiet" })), side, h("div", { class: "ide-main" }, top, body));
   if (innerWidth <= 800) me.side = false;
   left();
   await main();

@@ -110,7 +110,7 @@ impl App {
     pub async fn refresh_usage(self: &Arc<Self>) {
         let app = self.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            for u in app.db.rows("SELECT id,username FROM users", []).unwrap_or_default() {
+            for u in app.db.rows("SELECT id,username FROM users WHERE helper=0", []).unwrap_or_default() {
                 let n = u["username"].as_str().unwrap_or("");
                 let size = crate::paths::dir_size(&app.cfg.home(n)) + crate::paths::dir_size(&app.cfg.data_dir.join("mail").join(n));
                 let id = u["id"].as_i64().unwrap_or(0);

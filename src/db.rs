@@ -160,6 +160,17 @@ CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY AUTOINCREMENT, user_
 CREATE INDEX IF NOT EXISTS i_incidents ON incidents(user_id,at);
 CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, endpoint TEXT NOT NULL UNIQUE,
   p256dh TEXT NOT NULL, auth TEXT NOT NULL, base TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS resets(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS passkeys(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, cred TEXT NOT NULL UNIQUE, key TEXT NOT NULL, rp TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS helpers(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL, rights TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS i_helpers ON helpers(owner_id);
+CREATE TABLE IF NOT EXISTS helper_sites(helper_id INTEGER NOT NULL REFERENCES helpers(id) ON DELETE CASCADE, domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE, PRIMARY KEY(helper_id,domain_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS helper_dbs(helper_id INTEGER NOT NULL REFERENCES helpers(id) ON DELETE CASCADE, database_id INTEGER NOT NULL REFERENCES databases(id) ON DELETE CASCADE, PRIMARY KEY(helper_id,database_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS slow_queries(id INTEGER PRIMARY KEY, database_id INTEGER NOT NULL REFERENCES databases(id) ON DELETE CASCADE, shape TEXT NOT NULL, sql TEXT NOT NULL, sample TEXT NOT NULL,
+  n INTEGER NOT NULL DEFAULT 0, total_ms INTEGER NOT NULL DEFAULT 0, max_ms INTEGER NOT NULL DEFAULT 0, looked INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, first INTEGER NOT NULL, at INTEGER NOT NULL, UNIQUE(database_id,shape));
+CREATE TABLE IF NOT EXISTS reports(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, month TEXT NOT NULL, data TEXT NOT NULL, made INTEGER NOT NULL, PRIMARY KEY(user_id,month)) WITHOUT ROWID;
 "#;
 
 /// Columns that came after the first release: table, column, definition, and what to run once.
@@ -197,6 +208,17 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     // using all files of its account, a new one stays in its own folder.
     ("apps", "web", "INTEGER NOT NULL DEFAULT 1", ""),
     ("apps", "open", "INTEGER NOT NULL DEFAULT 1", ""),
+    // A session in which somebody helps with one website of another account.
+    ("sessions", "help_id", "INTEGER", ""),
+    ("sessions", "help_site", "INTEGER", ""),
+    // 1: made from an invitation, without hosting of its own.
+    ("users", "helper", "INTEGER NOT NULL DEFAULT 0", ""),
+    ("users", "reports", "INTEGER NOT NULL DEFAULT 1", ""),
+    ("users", "safety", "TEXT NOT NULL DEFAULT '{}'", ""),
+    ("users", "codes", "TEXT NOT NULL DEFAULT '[]'", ""),
+    ("users", "pass_at", "INTEGER NOT NULL DEFAULT 0", ""),
+    ("sessions", "sure_at", "INTEGER NOT NULL DEFAULT 0", ""),
+    ("traffic", "visitors", "INTEGER NOT NULL DEFAULT 0", ""),
 ];
 
 impl Db {

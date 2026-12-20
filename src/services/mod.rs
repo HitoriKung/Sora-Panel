@@ -18,12 +18,16 @@ pub mod imap;
 pub mod limits;
 pub mod mail;
 pub mod dkim;
+pub mod options;
 pub mod outbox;
 pub mod moving;
 pub mod shield;
 pub mod lists;
 pub mod mysql;
 pub mod notify;
+pub mod passkey;
+pub mod report;
+pub mod slow;
 pub mod push;
 #[cfg(unix)]
 pub mod packages;

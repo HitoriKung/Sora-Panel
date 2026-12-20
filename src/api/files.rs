@@ -96,6 +96,13 @@ struct Home {
     uid: i64,
     name: String,
     root: PathBuf,
+    /// The account folder itself, and where `root` stands in it. They differ for somebody who was invited.
+    top: PathBuf,
+    at: String,
+}
+impl Home {
+    /// The place as the activity log names it.
+    fn say(&self, q: &Value) -> String { format!("{}:/{}{}{}", self.name, self.at, if self.at.is_empty() { "" } else { "/" }, q.s("path")) }
 }
 fn home(app: &S, ctx: &Ctx, q: &Value) -> Result<Home, E> {
     let u = ctx.owner(app, q)?;
@@ -104,7 +111,9 @@ fn home(app: &S, ctx: &Ctx, q: &Value) -> Result<Home, E> {
     if !root.exists() {
         os::home(app, u.i("id"), &name)?;
     }
-    Ok(Home { uid: u.i("id"), name, root })
+    let (top, at) = (root.clone(), ctx.help.as_ref().map(|h| h.folder.clone()).unwrap_or_default());
+    let root = match &ctx.help { Some(h) if h.folder.is_empty() => return Err(forbidden("This is not shared with you")), Some(h) => os::by(u.i("id"), || paths::existing(&top, &h.folder))?, None => root };
+    Ok(Home { uid: u.i("id"), name, root, top, at })
 }
 fn io(e: std::io::Error) -> E {
     use std::io::ErrorKind::*;
@@ -230,7 +239,7 @@ pub async fn upload(State(app): State<S>, ctx: Ctx, Query(q): Query<Value>, mut 
         if f.file_name().is_none() {
             continue;
         }
-        let (tmp, name, size) = super::receive(&app, f, app.room(h.uid), Some((h.uid, &h.root))).await?;
+        let (tmp, name, size) = super::receive(&app, f, app.room(h.uid), Some((h.uid, &h.top))).await?;
         let r = os::by(h.uid, || {
             if !paths::valid_name(&name) {
                 return Err(bad(format!("{name} is not an allowed file name")));
@@ -247,11 +256,11 @@ pub async fn upload(State(app): State<S>, ctx: Ctx, Query(q): Query<Value>, mut 
         }
         r?;
         app.add_usage(h.uid, size);
-        new.push(format!("{}/{name}", paths::rel(&h.root, &dir)).trim_start_matches('/').to_string());
+        new.push(format!("{}/{}/{name}", h.at, paths::rel(&h.root, &dir)).split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/"));
         n += 1;
     }
     let found = crate::services::scan::look_at(&app, h.uid, new).await;
-    ctx.log(&app, "files.upload", format!("{}:/{} ({n} files)", h.name, q.s("path")));
+    ctx.log(&app, "files.upload", format!("{} ({n} files)", h.say(&q)));
     Ok(Json(json!({"files": n, "found": found})))
 }
 
@@ -289,7 +298,7 @@ pub async fn action(State(app): State<S>, ctx: Ctx, Path(op): Path<String>, Json
             std::fs::write(&f, text).map_err(io)?;
             let time = std::fs::metadata(&f).map(|m| changed(&m)).unwrap_or(0);
             drop(_as);
-            ctx.log(&app, "files.save", format!("{}:/{}", h.name, b.s("path")));
+            ctx.log(&app, "files.save", h.say(&b));
             return Ok(Json(json!({"ok": true, "time": time})));
         }
         "create" => {
@@ -320,7 +329,7 @@ pub async fn action(State(app): State<S>, ctx: Ctx, Path(op): Path<String>, Json
         "delete" if b.b("trash") && !b.s("path").trim_matches('/').starts_with(TRASH) => {
             let (dir, list) = (b.s("path"), names(&b)?);
             let ids = os::work(h.uid, move || to_trash(&root, &dir, list)).await??;
-            ctx.log(&app, "files.delete", format!("{}:/{}", h.name, b.s("path")));
+            ctx.log(&app, "files.delete", h.say(&b));
             return Ok(Json(json!({"ok": true, "ids": ids})));
         }
         "restore" | "purge" => {
@@ -469,6 +478,6 @@ pub async fn action(State(app): State<S>, ctx: Ctx, Path(op): Path<String>, Json
         }
         _ => return Err(not_found("Unknown file action")),
     }
-    ctx.log(&app, &format!("files.{op}"), format!("{}:/{}", h.name, b.s("path")));
+    ctx.log(&app, &format!("files.{op}"), h.say(&b));
     ok()
 }

@@ -1,19 +1,20 @@
-use crate::{auth::{self, Ctx}, db::J, error::*, secret, services::guard, state::S};
+use crate::{auth::{self, Ctx}, db::J, error::*, secret, services::{guard, options}, state::S};
 use axum::{extract::{ConnectInfo, Path, State}, http::{header, HeaderMap}, response::{IntoResponse, Response}, Extension, Json};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
-fn set_cookie(app: &S, https: bool, v: &str, age: i64) -> [(header::HeaderName, String); 1] {
+pub fn set_cookie(app: &S, https: bool, v: &str, age: i64) -> [(header::HeaderName, String); 1] {
     let secure = if https || app.cfg.panel_tls { "; Secure" } else { "" };
     [(header::SET_COOKIE, format!("{}={v}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}", if secure.is_empty() { auth::COOKIE } else { auth::SAFE_COOKIE }))]
 }
 
-fn open_session(app: &S, uid: i64, real: Option<i64>, ip: &str, agent: &str) -> Result<String, E> {
+/// `help` is the invitation and the website somebody works on for another account.
+pub fn open_session(app: &S, uid: i64, real: Option<i64>, help: Option<(i64, i64)>, ip: &str, agent: &str) -> Result<String, E> {
     let t = secret::random(48);
     let now = chrono::Utc::now().timestamp();
     app.db.exec("DELETE FROM sessions WHERE seen_at<?", [now - 86400])?;
-    app.db.exec("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)", params![secret::sha256(&t), uid, real, ip, agent, now, now])?;
+    app.db.exec("INSERT INTO sessions(token,user_id,real_user_id,ip,agent,created_at,seen_at,help_id,help_site) VALUES(?,?,?,?,?,?,?,?,?)", params![secret::sha256(&t), uid, real, ip, agent, now, now, help.map(|h| h.0), help.map(|h| h.1)])?;
     Ok(t)
 }
 
@@ -43,13 +44,15 @@ pub async fn login(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAd
         E::Http(axum::http::StatusCode::UNAUTHORIZED, m.into())
     };
     let agent = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(200).collect::<String>();
-    let note = |uid: i64, ok: bool, why: &str| { let _ = app.db.exec("INSERT INTO logins(user_id,ip,agent,ok,why,at) VALUES(?,?,?,?,?,?)", params![uid, ip, agent, ok, why, chrono::Utc::now().timestamp()]); };
+    let note = |uid: i64, ok: bool, why: &str| attempt(&app, uid, &ip, &agent, ok, why);
     if let Some(u) = u.as_ref().filter(|_| !good) { note(u.i("id"), false, "password") }
     let Some(u) = u.filter(|_| good) else { return Err(fail("Wrong username or password")) };
     let uid = u.i("id");
     if !app.account_active(uid) {
         return Err(forbidden("This account is suspended"));
     }
+    super::safety::gate(&app, &u, &ip, &agent, "")?;
+    let mut how = "";
     if u.b("totp_enabled") {
         let code = b.s("code");
         if code.is_empty() {
@@ -57,23 +60,42 @@ pub async fn login(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAd
         }
         match secret::totp_check(&app.vault.unseal(&u.s("totp_secret")), &code, u.i("totp_last")) {
             Some(step) => app.db.exec("UPDATE users SET totp_last=? WHERE id=?", [step, uid])?,
-            None => { note(uid, false, "code"); return Err(fail("That code is not valid")) }
+            None => match super::safety::use_code(&app, &u, &code)? {
+                Some(left) => {
+                    how = "recovery";
+                    super::safety::tell(&app, uid, None, true, ["A recovery code was used", "มีการใช้รหัสกู้คืน"], [
+                        format!("Your account was opened with a recovery code from the IP address {ip}. {left} codes are left. If this was not you, change your password at once."),
+                        format!("บัญชีของคุณถูกเปิดด้วยรหัสกู้คืนจากที่อยู่ IP {ip} เหลือรหัสอีก {left} ชุด ถ้าไม่ใช่คุณ ให้เปลี่ยนรหัสผ่านทันที")]);
+                    1
+                }
+                None => { note(uid, false, "code"); return Err(fail("That code is not valid")) }
+            },
         };
     }
     app.cleared(&k1);
     app.cleared(&k2);
-    app.audit(&u.s("username"), "login", "", &ip);
-    new_device(&app, &u, &ip, &agent);
-    note(uid, true, "");
-    signed_in(&app, uid, &ip, &agent, https.is_some())
+    welcome(&app, &u, &ip, &agent, https.is_some(), how)
+}
+/// Write an attempt to sign in into the history of the account.
+pub fn attempt(app: &S, uid: i64, ip: &str, agent: &str, ok: bool, why: &str) {
+    let _ = app.db.exec("INSERT INTO logins(user_id,ip,agent,ok,why,at) VALUES(?,?,?,?,?,?)", params![uid, ip, agent, ok, why, chrono::Utc::now().timestamp()]);
+    if !ok { super::safety::failed(app, uid, ip, why) }
+}
+/// Everything that follows once somebody has shown who they are. `how` is empty for a password.
+pub fn welcome(app: &S, u: &Value, ip: &str, agent: &str, https: bool, how: &str) -> Result<Response, E> {
+    app.audit(&u.s("username"), "login", how, ip);
+    new_device(app, u, ip, agent);
+    attempt(app, u.i("id"), ip, agent, true, how);
+    if super::safety::of(u).b("one") { app.db.exec("DELETE FROM sessions WHERE user_id=?1 OR real_user_id=?1", [u.i("id")])?; }
+    signed_in(app, u.i("id"), ip, agent, https)
 }
 /// Has this account signed in from this network within half a year?
-fn used_before(app: &S, name: &str, ip: &str) -> bool {
+pub fn used_before(app: &S, name: &str, ip: &str) -> bool {
     app.db.rows("SELECT DISTINCT l.ip FROM logins l JOIN users u ON u.id=l.user_id WHERE u.username=? AND l.ok=1", [name]).unwrap_or_default().iter().any(|r| guard::net_of(&r.s("ip")) == guard::net_of(ip))
 }
 /// Start a browser session.
 pub fn signed_in(app: &S, uid: i64, ip: &str, agent: &str, https: bool) -> Result<Response, E> {
-    let t = open_session(app, uid, None, ip, agent)?;
+    let t = open_session(app, uid, None, None, ip, agent)?;
     Ok((set_cookie(app, https, &t, 30 * 86400), Json(json!({"ok": true}))).into_response())
 }
 
@@ -84,14 +106,24 @@ pub async fn logout(State(app): State<S>, ctx: Ctx) -> Result<Response, E> {
 
 pub async fn me(State(app): State<S>, ctx: Ctx) -> R {
     let mut u = app.db.row(
-        "SELECT u.id,u.username,u.name,u.email,u.role,u.totp_enabled,u.must_change,u.created_at,u.prefs,p.name AS plan FROM users u LEFT JOIN plans p ON p.id=u.plan_id WHERE u.id=?",
+        "SELECT u.id,u.username,u.name,u.email,u.role,u.totp_enabled,u.must_change,u.helper,u.reports,u.created_at,u.prefs,p.name AS plan FROM users u LEFT JOIN plans p ON p.id=u.plan_id WHERE u.id=?",
         [ctx.id],
     )?;
     // "role" is how this request sees the panel, "seat" what the account really is.
     if let Some(u) = u.as_mut() { u["seat"] = u["role"].clone(); u["role"] = ctx.role.clone().into(); }
+    // Somebody who was invited sees the panel in the language and look of their own account.
+    let mut help = Value::Null;
+    if let (Some(h), Some((rid, _)), Some(u)) = (&ctx.help, &ctx.real, u.as_mut()) {
+        let own = app.db.row("SELECT prefs FROM users WHERE id=?", [rid])?.unwrap_or_default();
+        for (k, v) in [("name", ""), ("email", ""), ("seat", "user"), ("plan", "")] { u[k] = v.into(); }
+        u["prefs"] = own["prefs"].clone();
+        u["totp_enabled"] = false.into();
+        u["must_change"] = false.into();
+        help = json!({"site": h.site, "name": h.name, "rights": h.rights, "folder": h.folder});
+    }
     let set = |k: &str| app.db.setting(k);
     let c = &app.cfg;
-    Ok(Json(json!({
+    let mut r = json!({
         "prefs": u.as_ref().and_then(|u| serde_json::from_str::<Value>(&u.s("prefs")).ok()).unwrap_or_default(),
         "look": crate::services::brand::look(&app, ctx.id), "brand": crate::services::brand::of_user(&app, ctx.id), "tickets": super::tickets::unread(&app, &ctx), "api": auth::api_allowed(&app, ctx.id), "ai": auth::ai_allowed(&app, ctx.id), "cloud": crate::services::drive::connected(&app),
         "user": u, "usage": auth::usage_summary(&app, ctx.id)?, "acting_for": ctx.real.as_ref().map(|r| &r.1), "apps_allowed": auth::apps_allowed(&app, ctx.id),
@@ -99,13 +131,35 @@ pub async fn me(State(app): State<S>, ctx: Ctx) -> R {
         "server": {"linux": cfg!(unix), "memory": memory(), "ip": set("server_ip"), "ns1": set("ns1"), "ns2": set("ns2"), "http_port": app.cfg.http_port, "https_port": app.cfg.https_port, "ftp_port": app.cfg.ftp_port, "ftp_passive": format!("{}-{}", app.cfg.ftp_passive_from, app.cfg.ftp_passive_to),
             "smtp_port": c.smtp_port, "pop3_port": c.pop3_port, "submission_port": c.submission_port, "smtps_port": c.smtps_port, "pop3s_port": c.pop3s_port, "imap_port": c.imap_port, "imaps_port": c.imaps_port, "hostname": set("hostname"),
             "mysql": crate::services::mysql::address(&app), "mysql_on": crate::services::mysql::running(&app), "smarthost": !set("smarthost").is_empty(), "mail_way": crate::services::outbox::method(&app), "webmail": crate::services::roundcube::installed(&app) && crate::services::running(&app, "webmail"), "webmail_port": c.webmail_port, "panel_tls": c.panel_tls}
-    })))
+    });
+    r["help"] = help;
+    r["passkeys"] = app.db.int("SELECT COUNT(*) FROM passkeys WHERE user_id=?", [ctx.id])?.into();
+    r["shared"] = app.db.int("SELECT COUNT(*) FROM helpers WHERE user_id=?", [ctx.id])?.into();
+    r["reports"] = options::on(&app, "monthly_reports").into();
+    for (k, v) in [("helpers", "helpers_on"), ("tickets_on", "tickets_on"), ("keys_on", "passkeys_on")] { r[k] = options::on(&app, v).into(); }
+    r["password_min"] = options::PASSWORD_MIN.get().into();
+    r["need_code"] = (ctx.real.is_none() && !r["user"].b("totp_enabled") && options::needs_code(&app, &r["user"].s("seat"))).into();
+    // The page then says which of its requests nobody asked for.
+    r["idle"] = (super::safety::load(&app, ctx.real.as_ref().map_or(ctx.id, |r| r.0)).i("idle") > 0).into();
+    r["mail"] = crate::services::notify::ready(&app).into();
+    Ok(Json(r))
 }
 
 pub async fn profile(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.in_person()?;
     auth::valid_person(&b.s("name"), &b.s("email"))?;
+    let old = ctx.user(&app, ctx.id)?.s("email");
+    // A forgotten password goes to this address, so it changes only with the password.
+    if !old.eq_ignore_ascii_case(&b.s("email")) {
+        confirm(&app, &ctx, &b).await?;
+        super::helpers::safe_address(&app, ctx.id, &b.s("email"))?;
+        app.db.exec("DELETE FROM resets WHERE user_id=?", [ctx.id])?;
+        ctx.log(&app, "email.change", "");
+        let name = crate::services::brand::name(&app);
+        crate::services::notify::send(&app, &old, &format!("Your email address in {name} was changed"), &format!("Hello {},\n\nThe email address of your account was just changed, so messages no longer arrive here.\n\nIf this was not you, sign in, change your password and set your address again, or ask your hosting provider for help.\n", ctx.username));
+    }
     app.db.exec("UPDATE users SET name=?,email=? WHERE id=?", params![b.s("name"), b.s("email"), ctx.id])?;
+    if b.has("reports") { app.db.exec("UPDATE users SET reports=? WHERE id=?", params![b.b("reports"), ctx.id])?; }
     ok()
 }
 
@@ -150,7 +204,8 @@ pub async fn password(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R
     if b["current"] == b["password"] {
         return Err(bad("Choose a password you are not using now"));
     }
-    app.db.exec("UPDATE users SET password=?,must_change=0 WHERE id=?", params![secret::hash_password(new), ctx.id])?;
+    app.db.exec("UPDATE users SET password=?,must_change=0,pass_at=unixepoch() WHERE id=?", params![secret::hash_password(new), ctx.id])?;
+    app.db.exec("DELETE FROM resets WHERE user_id=?", [ctx.id])?;
     app.db.exec("DELETE FROM sessions WHERE (user_id=?1 OR real_user_id=?1) AND token<>?2", params![ctx.id, ctx.session])?;
     if ctx.is_admin() {
         let _ = std::fs::remove_file(app.cfg.data_dir.join("initial-admin-password.txt"));
@@ -163,12 +218,15 @@ pub async fn totp(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.in_person()?;
     match b.s("action").as_str() {
         "setup" => {
-            if ctx.user(&app, ctx.id)?.b("totp_enabled") {
+            // A code also opens a forgotten password, so nobody adds one on a screen that was left open.
+            if confirm(&app, &ctx, &b).await?.b("totp_enabled") {
                 return Err(bad("Two-step sign in is already on"));
             }
             let s = secret::totp_secret();
             app.db.exec("UPDATE users SET totp_secret=? WHERE id=?", params![app.vault.seal(&s), ctx.id])?;
-            Ok(Json(json!({"secret": s, "uri": format!("otpauth://totp/SORA%20PANEL:{}?secret={s}&issuer=SORA%20PANEL", ctx.username)})))
+            let name = percent_encoding::utf8_percent_encode(&crate::services::brand::name(&app), percent_encoding::NON_ALPHANUMERIC).to_string();
+            let uri = format!("otpauth://totp/{name}:{}?secret={s}&issuer={name}", ctx.username);
+            Ok(Json(json!({"secret": s, "qr": qr(&uri), "uri": uri})))
         }
         "enable" => {
             let key = format!("confirm:{}", ctx.id);
@@ -178,16 +236,32 @@ pub async fn totp(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
             let step = secret::totp_check(&app.vault.unseal(&u.s("totp_secret")), &b.s("code"), 0).ok_or_else(|| { app.failed(&key); bad("That code is not valid. Check the clock on your phone.") })?;
             app.db.exec("UPDATE users SET totp_enabled=1,totp_last=? WHERE id=?", [step, ctx.id])?;
             ctx.log(&app, "2fa.enable", "");
-            ok()
+            Ok(Json(json!({"ok": true, "codes": super::safety::new_codes(&app, ctx.id)?})))
         }
         "disable" => {
             confirm(&app, &ctx, &b).await?;
-            app.db.exec("UPDATE users SET totp_enabled=0,totp_secret='' WHERE id=?", [ctx.id])?;
+            app.db.exec("UPDATE users SET totp_enabled=0,totp_secret='',codes='[]' WHERE id=?", [ctx.id])?;
             ctx.log(&app, "2fa.disable", "");
             ok()
         }
         _ => Err(bad("Unknown action")),
     }
+}
+
+/// A QR code as the path of an SVG: [modules on a side, path].
+fn qr(text: &str) -> Value {
+    let Ok(c) = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M) else { return Value::Null };
+    let (w, dots) = (c.width(), c.to_colors());
+    let mut path = String::new();
+    for y in 0..w {
+        let mut x = 0;
+        while x < w {
+            let from = x;
+            while x < w && dots[y * w + x] == qrcode::Color::Dark { x += 1 }
+            if x > from { path += &format!("M{from} {y}h{0}v1h-{0}z", x - from) } else { x += 1 }
+        }
+    }
+    json!([w, path])
 }
 
 pub async fn sessions(State(app): State<S>, ctx: Ctx) -> R {
@@ -208,15 +282,17 @@ pub async fn logins(State(app): State<S>, ctx: Ctx) -> R {
     Ok(Json(json!(app.db.rows("SELECT ip,agent,ok,why,at FROM logins WHERE user_id=? ORDER BY id DESC LIMIT 50", [ctx.id])?)))
 }
 /// A sign in from a browser and network this account has not used before gets an email.
-fn new_device(app: &S, u: &Value, ip: &str, agent: &str) {
+pub fn new_device(app: &S, u: &Value, ip: &str, agent: &str) {
     let uid = u.i("id");
     let _ = app.db.exec("DELETE FROM logins WHERE user_id=? AND at<?", params![uid, chrono::Utc::now().timestamp() - 180 * 86400]);
     let before = app.db.int("SELECT COUNT(*) FROM logins WHERE user_id=? AND ok=1", [uid]).unwrap_or(0);
     let net = |ip: &str| ip.rsplitn(2, if ip.contains(':') { ':' } else { '.' }).nth(1).unwrap_or(ip).to_string();
     let known = app.db.rows("SELECT ip,agent FROM logins WHERE user_id=? AND ok=1", [uid]).unwrap_or_default().iter().any(|r| r.s("agent") == agent && net(&r.s("ip")) == net(ip));
-    if before > 0 && !known {
+    let set = super::safety::of(u);
+    if before > 0 && !known && set.b("tell_device") {
         let name = crate::services::brand::name(app);
         crate::services::notify::note(app, uid, "warn", &format!("New sign in to {name}"), &format!("{ip} · {agent}"), "profile");
+        if !set.b("by_mail") { return }
         if let Ok(Some(e)) = app.db.row("SELECT email FROM users WHERE id=?", [uid]) { crate::services::notify::send(app, &e.s("email"), &format!("New sign in to {name}"), &format!(
             "Hello {},
 
@@ -256,6 +332,9 @@ pub async fn create_token(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) 
     let t = format!("sora_{}", secret::random(40));
     app.db.exec("INSERT INTO api_tokens(user_id,name,token,readonly,expires_at) VALUES(?,?,?,?,?)", params![ctx.id, b.s("name"), secret::sha256(&t), b.b("readonly"), until])?;
     ctx.log(&app, "token.create", b.s("name"));
+    super::safety::tell(&app, ctx.id, Some("tell_token"), true, ["A new API token was made", "มีการสร้าง API token ใหม่"], [
+        format!("The API token \"{}\" was made from the IP address {}. Programs can use it to work with your account. If this was not you, remove it and change your password.", b.s("name"), ctx.ip),
+        format!("มีการสร้าง API token ชื่อ \"{}\" จากที่อยู่ IP {} โปรแกรมที่มี token นี้จะใช้งานบัญชีของคุณได้ ถ้าไม่ใช่คุณ ให้ลบออกแล้วเปลี่ยนรหัสผ่าน", b.s("name"), ctx.ip)]);
     Ok(Json(json!({"token": t})))
 }
 pub async fn delete_token(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
@@ -278,19 +357,50 @@ pub async fn login_as(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> Re
     if id == ctx.id || u["role"] == "admin" {
         return Err(bad("You cannot switch to this account"));
     }
-    let t = open_session(&app, id, Some(ctx.id), &ctx.ip, "")?;
+    let t = open_session(&app, id, Some(ctx.id), None, &ctx.ip, "")?;
     app.db.exec("DELETE FROM sessions WHERE token=?", [&ctx.session])?;
     ctx.log(&app, "login.as", u.s("username"));
+    super::safety::tell(&app, id, Some("tell_staff"), true, ["Your provider opened your account", "ผู้ให้บริการเปิดบัญชีของคุณ"], [
+        "Somebody who looks after this server opened the panel as your account, for example to help you. What they change is listed under Activity on your profile page.".into(),
+        "ผู้ดูแลเซิร์ฟเวอร์เปิดแผงควบคุมในฐานะบัญชีของคุณ เช่นเพื่อช่วยแก้ปัญหา สิ่งที่แก้ไขจะแสดงในแท็บกิจกรรมของหน้าโปรไฟล์".into()]);
     Ok((set_cookie(&app, ctx.https, &t, 30 * 86400), Json(json!({"ok": true}))).into_response())
 }
 pub async fn login_back(State(app): State<S>, ctx: Ctx) -> Result<Response, E> {
     let Some((rid, _)) = ctx.real else { return Err(bad("You are already in your own account")) };
     app.db.exec("DELETE FROM sessions WHERE token=?", [&ctx.session])?;
-    let t = open_session(&app, rid, None, &ctx.ip, "")?;
+    let t = open_session(&app, rid, None, None, &ctx.ip, "")?;
     Ok((set_cookie(&app, ctx.https, &t, 30 * 86400), Json(json!({"ok": true}))).into_response())
 }
 /// The memory of this server in bytes.
 fn memory() -> u64 {
     static ALL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *ALL.get_or_init(|| { let mut s = sysinfo::System::new(); s.refresh_memory(); s.total_memory() })
+}
+
+// ---- The monthly report ----
+pub async fn reports(State(app): State<S>, ctx: Ctx) -> R {
+    let sent: Vec<String> = app.db.rows("SELECT month FROM reports WHERE user_id=? ORDER BY month DESC LIMIT 13", [ctx.id])?.iter().map(|r| r.s("month")).collect();
+    // Months with visitors, also those from before the first report.
+    let mut all: Vec<String> = app.db.rows("SELECT DISTINCT substr(t.day,1,7) AS m FROM traffic t JOIN domains d ON d.id=t.domain_id WHERE d.user_id=? ORDER BY 1 DESC LIMIT 13", [ctx.id])?.iter().map(|r| r.s("m")).collect();
+    all.extend(sent.iter().cloned());
+    all.push(chrono::Utc::now().format("%Y-%m").to_string());
+    all.retain(|m| crate::services::report::valid(m));
+    all.sort();
+    all.dedup();
+    all.reverse();
+    Ok(Json(json!({"months": all, "sent": sent, "on": options::on(&app, "monthly_reports")})))
+}
+fn month(m: &str) -> Result<&str, E> { if crate::services::report::valid(m) { Ok(m) } else { Err(not_found("There is no report for this month")) } }
+pub async fn report(State(app): State<S>, ctx: Ctx, Path(m): Path<String>) -> R { Ok(Json(crate::services::report::get(&app, ctx.id, month(&m)?)?)) }
+/// Send it to the address of the account right now.
+pub async fn send_report(State(app): State<S>, ctx: Ctx, uri: axum::http::Uri, h: HeaderMap, Path(m): Path<String>) -> R {
+    ctx.in_person()?;
+    if !crate::services::notify::ready(&app) { return Err(bad("This panel does not send email yet. An administrator can set a sender address under Mail server.")) }
+    if ctx.user(&app, ctx.id)?.s("email").is_empty() { return Err(bad("Add your email address on the profile page first")) }
+    let key = format!("report:{}", ctx.id);
+    if app.throttled(&key) { return Err(forbidden("Too many attempts. Try again in 15 minutes.")) }
+    app.failed(&key);
+    let r = crate::services::report::get(&app, ctx.id, month(&m)?)?;
+    crate::services::report::mail(&app, ctx.id, &r, super::door::address(&app, &h, &uri, ctx.https));
+    ok()
 }

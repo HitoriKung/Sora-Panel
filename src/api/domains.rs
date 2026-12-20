@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 pub async fn list(State(app): State<S>, ctx: Ctx) -> R {
     let month = chrono::Utc::now().format("%Y-%m").to_string();
-    Ok(Json(json!(app.db.rows(
+    Ok(Json(json!(ctx.shared(app.db.rows(
         &format!(
             "SELECT d.id,d.name,d.kind,d.parent_id,d.docroot,d.mode,d.php_version,d.status,d.ssl_type,d.ssl_expires,d.closed,d.user_id,d.created_at,u.username AS owner,p.name AS parent,
              (SELECT COALESCE(SUM(bytes),0) FROM traffic t WHERE t.domain_id=d.id AND t.day LIKE ?||'%') AS bytes,
@@ -14,7 +14,7 @@ pub async fn list(State(app): State<S>, ctx: Ctx) -> R {
             ctx.scope("d.user_id")
         ),
         [month],
-    )?)))
+    )?, "id"))))
 }
 
 pub fn valid_domain(app: &S, n: &str) -> Result<(), E> {
@@ -106,7 +106,7 @@ pub async fn get(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
     let wp = d["mode"] == "php" && os::by(d.i("user_id"), || Ok::<_, E>(paths::target(&app.cfg.home(&d.s("owner")), &d.s("docroot")).map(|r| r.join("wp-config.php").is_file()).unwrap_or(false))).unwrap_or(false);
     Ok(Json(json!({
         "wordpress": wp,
-        "domain": d, "php_defaults": php::DEFAULTS.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+        "domain": d, "php_defaults": php::defaults().iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
         "redirects": app.db.rows("SELECT * FROM redirects WHERE domain_id=? ORDER BY path", [id])?,
         "protected": app.db.rows("SELECT id,path,username FROM protected_dirs WHERE domain_id=? ORDER BY path,username", [id])?,
         "children": app.db.rows("SELECT id,name,kind FROM domains WHERE parent_id=? ORDER BY name", [id])?,
@@ -129,6 +129,10 @@ pub async fn update(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b)
     }
     if d["kind"] == "alias" {
         return Err(bad("An alias follows the settings of its main domain"));
+    }
+    // The folder is the limit of somebody who was invited, and applications belong to the account.
+    if ctx.help.is_some() && ((b.has("docroot") && b.s("docroot") != d.s("docroot")) || (b.has("app_id") && b.i("app_id") != d.i("app_id")) || (mode == "proxy" && d["mode"] != "proxy")) {
+        return Err(forbidden("Only the owner can change the folder and the application of this website"));
     }
     let app_id = if b.has("app_id") { Some(b.i("app_id")).filter(|i| *i > 0) } else { d["app_id"].as_i64() };
     match mode.as_str() {
@@ -357,7 +361,7 @@ pub async fn logs(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Query(q):
 pub async fn stats(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
     ctx.own(&app, "domains", id)?;
     let from = (chrono::Utc::now() - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
-    Ok(Json(json!(app.db.rows("SELECT day,hits,bytes FROM traffic WHERE domain_id=? AND day>=? ORDER BY day", params![id, from])?)))
+    Ok(Json(json!(app.db.rows("SELECT day,hits,bytes,visitors FROM traffic WHERE domain_id=? AND day>=? ORDER BY day", params![id, from])?)))
 }
 
 pub async fn dns(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {

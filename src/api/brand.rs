@@ -1,4 +1,4 @@
-use crate::{auth::Ctx, db::J, error::*, services::{brand, tls, web}, state::S};
+use crate::{auth::Ctx, db::J, error::*, services::{brand, options, tls, web}, state::S};
 use axum::{extract::{Multipart, Path, State}, http::{header, HeaderMap}, response::{IntoResponse, Response}, Json};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -15,6 +15,10 @@ fn mine(app: &S, ctx: &Ctx) -> Result<i64, E> {
 pub async fn public(State(app): State<S>, h: HeaderMap) -> R {
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(web::host_only).unwrap_or_default();
     let mut b = brand::of_host(&app, &host);
+    // What the sign-in page can offer to somebody who forgot the password.
+    b["forgot"] = json!({"mail": crate::services::notify::ready(&app) && options::on(&app, "reset_mail"), "code": options::on(&app, "reset_code")});
+    b["passkeys"] = options::on(&app, "passkeys_on").into();
+    b["password_min"] = options::PASSWORD_MIN.get().into();
     b["setup"] = json!(app.db.int("SELECT COUNT(*) FROM users", [])? == 0);
     Ok(Json(b))
 }

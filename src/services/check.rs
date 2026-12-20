@@ -250,7 +250,7 @@ pub async fn repair(app: &S, d: &Value, what: &str) -> Result<(), E> {
         "php" => { app.db.exec("UPDATE domains SET php_version='' WHERE id=?", [id])?; }
         "memory" => {
             let now = megabytes(&set.s("memory_limit"));
-            let now = if now > 0 { now } else { megabytes(php::DEFAULTS.iter().find(|x| x.0 == "memory_limit").map(|x| x.1).unwrap_or("128M")) };
+            let now = if now > 0 { now } else { super::options::PHP_MEMORY.get() };
             php_setting("memory_limit", format!("{}M", (now * 2).clamp(256, 1024)))?
         }
         "time" => php_setting("max_execution_time", "300".into())?,

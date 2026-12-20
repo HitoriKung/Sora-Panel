@@ -42,6 +42,7 @@ pub async fn php_save(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(
         set["ext"] = keep.into();
     }
     if let Some(a) = b["funcs"].as_array() {
+        if ctx.help.is_some() { return Err(forbidden("Only the owner can change which functions PHP may use")) }
         let list: Vec<&str> = a.iter().filter_map(|f| f.as_str()).collect();
         if list.iter().any(|f| !php::FUNCS.contains(f)) { return Err(bad("Unknown function")) }
         if !list.is_empty() && !php::may_run_programs(&app, d.i("user_id")) { return Err(forbidden("Only an administrator can allow these functions on this server")) }

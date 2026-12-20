@@ -71,7 +71,7 @@ async fn command(w: &mut Wire, signed_in: bool) -> anyhow::Result<Vec<Tok>> {
             Some((at, n, plus)) => {
                 split(&l[..at], &mut v);
                 total = total.saturating_add(n);
-                if total > if signed_in { mail::MAX } else { 4096 } {
+                if total > if signed_in { mail::most() } else { 4096 } {
                     w.say("* BYE Message is too large").await?;
                     bail!("literal too large");
                 }

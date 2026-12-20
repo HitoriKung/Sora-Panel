@@ -127,7 +127,7 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
     let code = api::code_file(&app);
     if fresh && !code.exists() { std::fs::write(&code, format!("{}\r\n", secret::random(12)))? }
     // Homes that were copied from another server get their owners back.
-    for u in app.db.rows("SELECT id,username FROM users", [])? {
+    for u in app.db.rows("SELECT id,username FROM users WHERE helper=0", [])? {
         use db::J;
         if let Err(e) = os::home(&app, u.i("id"), &u.s("username")) { tracing::warn!("home of {}: {e}", u.s("username")) }
     }
@@ -137,6 +137,7 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
         for e in std::fs::read_dir(app.cfg.data_dir.join("run"))?.flatten() { let _ = std::fs::remove_file(e.path()); }
     }
     services::limits::refresh(&app); // groups that a killed panel left behind may carry old limits
+    services::options::load(&app);
     app.reload_denied();
     app.guard.reload(&app);
     #[cfg(unix)]
@@ -194,7 +195,7 @@ async fn panel(cfg: config::Config, stop: impl Future<Output = ()>) -> anyhow::R
 /// `sorapanel reset-admin [username]` for a lost password or phone.
 fn reset_admin(db: &db::Db, name: &str) -> anyhow::Result<()> {
     let pass = secret::random(16);
-    let n = db.exec("UPDATE users SET password=?,must_change=1,totp_enabled=0,totp_secret='',status='active' WHERE username=? AND role='admin'", [&secret::hash_password(&pass), name])?;
+    let n = db.exec("UPDATE users SET password=?,must_change=1,totp_enabled=0,totp_secret='',codes='[]',safety='{}',status='active' WHERE username=? AND role='admin'", [&secret::hash_password(&pass), name])?;
     anyhow::ensure!(n == 1, "no administrator named {name}");
     db.exec("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)", [name])?;
     println!("New password for {name}: {pass}");

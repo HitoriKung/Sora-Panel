@@ -452,7 +452,7 @@ pub fn tick(app: &S) {
     let last = app.db.setting("scan_last").parse::<i64>().unwrap_or(0);
     if last == 0 { let _ = app.db.set_setting("scan_last", &(now - DAY + 900).to_string()); return }
     if now - last < DAY { return }
-    let ids = app.db.rows("SELECT id FROM users WHERE status='active'", []).unwrap_or_default().iter().map(|u| u.i("id")).collect();
+    let ids = app.db.rows("SELECT id FROM users WHERE status='active' AND helper=0", []).unwrap_or_default().iter().map(|u| u.i("id")).collect();
     if start(app, ids, true) { let _ = app.db.set_setting("scan_last", &now.to_string()); }
 }
 

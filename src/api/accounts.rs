@@ -3,7 +3,7 @@ use axum::{extract::{Path, State}, Json};
 use rusqlite::params;
 use serde_json::{json, Value};
 
-const COLS: &str = "u.id,u.username,u.name,u.email,u.role,u.parent_id,u.plan_id,u.status,u.totp_enabled,u.api_access,u.created_at,p.name AS plan,b.username AS parent,
+const COLS: &str = "u.id,u.username,u.name,u.email,u.role,u.parent_id,u.plan_id,u.status,u.totp_enabled,u.safety<>'{}' AS guarded,u.helper,u.api_access,u.created_at,p.name AS plan,b.username AS parent,
  (SELECT COUNT(*) FROM domains d WHERE d.user_id=u.id AND d.kind<>'alias') AS domains, (SELECT COUNT(*) FROM users c WHERE c.parent_id=u.id) AS customers";
 const JOINS: &str = "users u LEFT JOIN plans p ON p.id=u.plan_id LEFT JOIN users b ON b.id=u.parent_id";
 
@@ -100,7 +100,7 @@ pub async fn update(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b)
     if u["role"] == "admin" {
         ctx.in_person()?;
     }
-    let plan = if b.has("plan_id") && u["role"] != "admin" { plan_for(&app, &ctx, b.i("plan_id"), &u.s("role"), u.i("parent_id"))? } else { u["plan_id"].as_i64() };
+    let plan = if b.has("plan_id") && u["role"] != "admin" && !(u.b("helper") && b.i("plan_id") == 0) { plan_for(&app, &ctx, b.i("plan_id"), &u.s("role"), u.i("parent_id"))? } else { u["plan_id"].as_i64() };
     let own_apps = if b.has("apps_access") { b.i("apps_access") } else { u.i("apps_access") };
     if !(-1..=1).contains(&own_apps) {
         return Err(bad("Unknown value"));
@@ -117,13 +117,21 @@ pub async fn update(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b)
     let pass = b["password"].as_str().unwrap_or("");
     if !pass.is_empty() {
         auth::valid_password(pass)?;
-        app.db.exec("UPDATE users SET password=? WHERE id=?", params![secret::hash_password(pass), id])?;
+        app.db.exec("UPDATE users SET password=?,pass_at=unixepoch() WHERE id=?", params![secret::hash_password(pass), id])?;
         app.db.exec("DELETE FROM sessions WHERE user_id=?1 OR real_user_id=?1", [id])?;
         app.db.exec("DELETE FROM api_tokens WHERE user_id=?", [id])?;
         app.db.exec("DELETE FROM ai_links WHERE user_id=?", [id])?;
+        app.db.exec("DELETE FROM passkeys WHERE user_id=?", [id])?;
+        app.db.exec("DELETE FROM resets WHERE user_id=?", [id])?;
     }
     if b.b("reset_totp") {
-        app.db.exec("UPDATE users SET totp_enabled=0,totp_secret='' WHERE id=?", [id])?;
+        app.db.exec("UPDATE users SET totp_enabled=0,totp_secret='',codes='[]',safety='{}' WHERE id=?", [id])?;
+    }
+    // Somebody who only helped others gets hosting of their own with a plan.
+    if u.b("helper") && plan.is_some() {
+        if app.cfg.home(&u.s("username")).exists() { return Err(bad("This username is already taken")) }
+        app.db.exec("UPDATE users SET helper=0 WHERE id=?", [id])?;
+        crate::os::home(&app, id, &u.s("username"))?;
     }
     app.db.exec("UPDATE users SET name=?,email=?,plan_id=?,status=?,api_access=?,apps_access=? WHERE id=?", params![name, email, plan, status, api_value(&app, &ctx, &b, u.b("api_access"))?, own_apps, id])?;
     limits::refresh(&app);

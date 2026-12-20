@@ -11,7 +11,6 @@ static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 static DNS: OnceLock<TokioResolver> = OnceLock::new();
 /// Minutes to wait after each failed try. After the last one the message goes back to its sender.
 const WAIT: &[i64] = &[2, 5, 15, 30, 60, 120, 240, 360, 480, 720, 720, 720, 720];
-const GIVE_UP: i64 = 3 * 86400;
 
 pub fn resolver() -> &'static TokioResolver {
     DNS.get_or_init(|| Resolver::builder_tokio().and_then(|b| b.build()).unwrap_or_else(|_| Resolver::builder_with_config(ResolverConfig::udp_and_tcp(&GOOGLE), TokioRuntimeProvider::default()).build().expect("a resolver without TLS")))
@@ -119,7 +118,7 @@ async fn run_once(app: &S) {
                     done(&app);
                     app.audit("system", "mail.sent", &format!("{} to {}", q.s("sender"), q.s("rcpt")), "");
                 }
-                Err(Fail::Later(e)) if chrono::Utc::now().timestamp() - q.i("created_at") < GIVE_UP => {
+                Err(Fail::Later(e)) if chrono::Utc::now().timestamp() - q.i("created_at") < super::options::MAIL_DAYS.days() => {
                     let wait = WAIT.get(tries as usize - 1).copied().unwrap_or(720) * 60;
                     let _ = app.db.exec("UPDATE mail_queue SET attempts=?,next_at=?,last_error=? WHERE id=?", rusqlite::params![tries, chrono::Utc::now().timestamp() + wait, e.chars().take(500).collect::<String>(), q.i("id")]);
                 }

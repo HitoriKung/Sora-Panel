@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 pub async fn list(State(app): State<S>, ctx: Ctx) -> R {
     let mut v = app.db.rows(&format!("SELECT d.id,d.name,d.user_id,d.created_at,u.username AS owner FROM databases d JOIN users u ON u.id=d.user_id WHERE {} ORDER BY d.name", ctx.scope("d.user_id")), [])?;
+    if let Some(h) = &ctx.help { v.retain(|d| h.dbs.contains(&d.i("id"))) }
     let sizes = if v.is_empty() { Default::default() } else { mysql::sizes(&app).await.unwrap_or_default() };
     for d in &mut v {
         let (size, tables) = sizes.get(&d.s("name")).copied().unwrap_or_default();
@@ -194,4 +195,25 @@ pub async fn import(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, mut m: 
         return ok();
     }
     Err(bad("Choose an .sql file"))
+}
+
+/// Queries that took long, why, and which index would help.
+pub async fn slow(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
+    let d = ctx.own(&app, "databases", id)?;
+    if !mysql::running(&app) { return Err(bad("The database server is not running")) }
+    let mut r = services::slow::look(&app, &d).await?;
+    r["job"] = app.job_json(&format!("index-{id}"));
+    Ok(Json(r))
+}
+pub async fn clear_slow(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>) -> R {
+    ctx.own(&app, "databases", id)?;
+    app.db.exec("DELETE FROM slow_queries WHERE database_id=?", [id])?;
+    ok()
+}
+pub async fn add_index(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b): Json<Value>) -> R {
+    let d = ctx.own(&app, "databases", id)?;
+    let cols: Vec<(String, i64)> = b["columns"].as_array().into_iter().flatten().filter_map(|c| Some((c[0].as_str()?.to_string(), c[1].as_i64().unwrap_or(0)))).collect();
+    let (sql, running) = services::slow::index(&app, &d, &b.s("table"), &cols).await?;
+    ctx.log(&app, "database.index", format!("{}: {}", d.s("name"), b.s("table")));
+    Ok(Json(json!({"sql": sql, "running": running})))
 }

@@ -40,7 +40,7 @@ pub fn address(app: &S) -> (String, u16) {
     }
 }
 
-async fn connect(app: &S, user: &str, pass: &str, db: Option<&str>) -> Result<Conn, E> {
+pub(super) async fn connect(app: &S, user: &str, pass: &str, db: Option<&str>) -> Result<Conn, E> {
     if !running(app) {
         return Err(bad("The database server is not running. An administrator can install or start it under Server."));
     }
@@ -48,13 +48,13 @@ async fn connect(app: &S, user: &str, pass: &str, db: Option<&str>) -> Result<Co
     let o = OptsBuilder::default().ip_or_hostname(host).tcp_port(port).user(Some(user)).pass(Some(pass)).db_name(db).prefer_socket(false);
     tokio::time::timeout(Duration::from_secs(8), Conn::new(o)).await.map_err(|_| bad("The database server did not answer"))?.map_err(sql_err)
 }
-fn sql_err(e: mysql_async::Error) -> E {
+pub(super) fn sql_err(e: mysql_async::Error) -> E {
     match e {
         mysql_async::Error::Server(s) => bad(format!("MySQL error {}: {}", s.code, s.message)),
         e => bad(format!("Database connection failed: {e}")),
     }
 }
-async fn root(app: &S) -> Result<Conn, E> {
+pub(super) async fn root(app: &S) -> Result<Conn, E> {
     let user = if external(app) { app.db.setting("mysql_user") } else { "root".into() };
     connect(app, &user, &app.vault.unseal(&app.db.setting("mysql_pass")), None).await
 }
@@ -181,7 +181,7 @@ pub async fn schema(app: &S, db: &str, user: &str, pass: &str) -> Result<Value, 
     }
     Ok(json!(tables))
 }
-async fn ask(c: &mut Conn, sql: &str, values: Option<Vec<V>>, most: usize) -> Result<Value, E> {
+pub(super) async fn ask(c: &mut Conn, sql: &str, values: Option<Vec<V>>, most: usize) -> Result<Value, E> {
     macro_rules! take {
         ($res:expr, $t:expr) => {{
             let mut res = $res;
@@ -325,7 +325,7 @@ pub async fn start(app: &S) -> anyhow::Result<()> {
     std::fs::write(
         &ini,
         format!(
-            "[mariadbd]\nbasedir=\"{}\"\ndatadir=\"{}\"\nport={}\nbind-address=127.0.0.1\nskip-name-resolve\nlocal-infile=0\ncharacter-set-server=utf8mb4\nmax_connections=200\nmax_user_connections=40\nmax_allowed_packet=64M\ninnodb_buffer_pool_size={}M\naria_pagecache_buffer_size=16M\nkey_buffer_size=8M\nperformance_schema=OFF\nthread_cache_size=16\ntable_open_cache=1000\ntable_definition_cache=800\ntmp_table_size=32M\nmax_heap_table_size=32M\nwait_timeout=600\n{}log-error=\"{}\"\ntmpdir=\"{}\"\n",
+            "[mariadbd]\nbasedir=\"{}\"\ndatadir=\"{}\"\nport={}\nbind-address=127.0.0.1\nskip-name-resolve\nlocal-infile=0\ncharacter-set-server=utf8mb4\nmax_connections=200\nmax_user_connections=40\nmax_allowed_packet=64M\ninnodb_buffer_pool_size={}M\naria_pagecache_buffer_size=16M\nkey_buffer_size=8M\nperformance_schema=OFF\nslow_query_log=1\nlong_query_time=0.5\nlog_output=TABLE\nthread_cache_size=16\ntable_open_cache=1000\ntable_definition_cache=800\ntmp_table_size=32M\nmax_heap_table_size=32M\nwait_timeout=600\n{}log-error=\"{}\"\ntmpdir=\"{}\"\n",
             if cfg!(windows) { fwd(app.cfg.runtime().join("mariadb")) } else { "/usr".into() },
             fwd(app.cfg.data_dir.join("mysql")),
             app.cfg.mysql_port,

@@ -211,7 +211,7 @@ pub fn note(app: &S, owner: i64, domain: i64, ip: &str, kind: &str, what: &str, 
     }
 }
 pub fn tidy(app: &S) {
-    let _ = app.db.exec("DELETE FROM incidents WHERE at<? OR id<(SELECT MAX(id) FROM incidents)-50000", [chrono::Utc::now().timestamp() - 60 * 86400]);
+    let _ = app.db.exec("DELETE FROM incidents WHERE at<? OR id<(SELECT MAX(id) FROM incidents)-50000", [chrono::Utc::now().timestamp() - super::options::INCIDENT_DAYS.days()]);
 }
 pub fn look(app: &S) -> Value {
     json!({"mode": match mode() { 1 => "watch", 2 => "off", _ => "on" }, "upload": app.db.setting("scan_upload") != "0", "auto": app.db.setting("scan_auto") == "1"})

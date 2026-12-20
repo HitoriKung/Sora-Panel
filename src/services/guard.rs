@@ -1,6 +1,7 @@
 //! Protection against floods and password guessing. Every visitor address has a share of connections
 //! and requests; whoever keeps asking for far more, or keeps guessing passwords, is blocked for a while.
 //! On Linux the kernel then drops the packets, so a blocked address costs next to nothing.
+use super::options;
 use crate::{db::J, state::{in_net, parse_cidr, S}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, net::{IpAddr, Ipv6Addr}, sync::{Mutex, RwLock}, time::{Duration, Instant}};
@@ -13,10 +14,6 @@ pub const RATE: i64 = 80;
 const HEAVY: u32 = 24;
 /// Refused requests and connections within a minute that lead to a block.
 const REFUSED: u32 = 400;
-/// Wrong passwords within 15 minutes, at any door of the server, that lead to a block.
-const WRONG: u32 = 30;
-/// Attacks on websites within ten minutes that lead to a block.
-const ATTACKS: u32 = 12;
 /// Many visitors share these addresses, so they get much more and are never blocked.
 const SHARED: &[&str] = &[
     "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
@@ -154,7 +151,7 @@ pub fn wrong(app: &S, ip: &str) {
     s.wrong.0 += 1;
     let n = s.wrong.0;
     drop(m);
-    if n >= WRONG && more == 1.0 { block(app, ip, "Too many wrong passwords", 3600) }
+    if n as i64 >= options::GUARD_WRONG.get() && more == 1.0 { block(app, ip, "Too many wrong passwords", options::GUARD_MINUTES.get() as u64 * 60) }
 }
 
 /// An attack that was stopped at a website. Whoever goes on trying is kept away from the whole server.
@@ -162,7 +159,7 @@ pub fn attack(app: &S, ip: IpAddr) {
     let more = { let r = app.guard.rules.read().unwrap(); let Some(m) = share(&r, ip.to_canonical()) else { return }; m };
     let ip = net(ip);
     let n = app.guard.with(ip, 1.0, |s| { if s.attacks.1.elapsed().as_secs() > 600 { s.attacks = (0, Instant::now()) } s.attacks.0 += 1; s.attacks.0 });
-    if n >= ATTACKS && more == 1.0 { block(app, ip, "Attacks on websites", 3600) }
+    if n as i64 >= options::GUARD_ATTACKS.get() && more == 1.0 { block(app, ip, "Attacks on websites", options::GUARD_MINUTES.get() as u64 * 60) }
 }
 
 /// Block an address: the first time briefly, up to a day when it comes back.

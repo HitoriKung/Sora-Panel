@@ -351,7 +351,7 @@ mod groups {
         });
     }
     pub fn refresh(app: &S) {
-        for u in app.db.rows("SELECT id FROM users WHERE role<>'admin'", []).unwrap_or_default() {
+        for u in app.db.rows("SELECT id FROM users WHERE role<>'admin' AND helper=0", []).unwrap_or_default() {
             use crate::db::J;
             let Some(p) = folder(app, u.i("id")).filter(|p| p.exists()) else { continue };
             if let Err(e) = apply(app, u.i("id"), &p) { tracing::warn!("limits for account {}: {e}", u.i("id")) }

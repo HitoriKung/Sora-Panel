@@ -4,14 +4,14 @@ use axum::{extract::{Path, State}, Json};
 use serde_json::{json, Value};
 
 pub async fn list(State(app): State<S>, ctx: Ctx) -> R {
-    let mut v = app.db.rows(&format!("SELECT u.id AS user_id,u.username AS owner,s.at,s.files,s.status,s.changed FROM users u LEFT JOIN scans s ON s.user_id=u.id WHERE {} ORDER BY u.username", ctx.scope("u.id")), [])?;
+    let mut v = app.db.rows(&format!("SELECT u.id AS user_id,u.username AS owner,s.at,s.files,s.status,s.changed FROM users u LEFT JOIN scans s ON s.user_id=u.id WHERE u.helper=0 AND {} ORDER BY u.username", ctx.scope("u.id")), [])?;
     for a in &mut v { a["changed"] = serde_json::from_str(&a.s("changed")).unwrap_or(Value::Null); }
     let hits = super::hosting::all(&app, &ctx, "scan_hits", "t.id,t.path,t.level,t.reason,t.size,t.changed,t.safe,t.found_at", "t.safe,t.level,u.username,t.path")?;
     let held = super::hosting::all(&app, &ctx, "quarantine", "t.id,t.path,t.size,t.reason,t.at,t.cleaned", "t.at DESC")?;
     Ok(Json(json!({"accounts": v, "hits": hits, "quarantine": held, "daily": app.db.setting("scan_daily") != "0", "shield": shield::look(&app)})))
 }
 pub async fn start(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
-    let ids = if b.b("all") { app.db.rows(&format!("SELECT id FROM users u WHERE {}", ctx.scope("u.id")), [])?.iter().map(|u| u.i("id")).collect() } else { vec![ctx.owner(&app, &b)?.i("id")] };
+    let ids = if b.b("all") { app.db.rows(&format!("SELECT id FROM users u WHERE u.helper=0 AND {}", ctx.scope("u.id")), [])?.iter().map(|u| u.i("id")).collect() } else { vec![ctx.owner(&app, &b)?.i("id")] };
     if !scan::start(&app, ids, false) { return Err(bad("A check is already running. Try again in a moment.")) }
     ctx.log(&app, "scan.start", "");
     ok()

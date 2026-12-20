@@ -44,6 +44,7 @@ pub async fn create(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
         return Err(bad("There are already 50 open tickets. Close some of them first."));
     }
     let staff = uid != ctx.id;
+    if !staff && ctx.role == "user" && !crate::services::options::on(&app, "tickets_on") { return Err(forbidden("Support tickets are turned off on this server")) }
     let id = app.db.insert("INSERT INTO tickets(user_id,subject,priority,status,owner_unread,staff_unread) VALUES(?,?,?,?,?,?)", params![uid, subject, priority, if staff { "answered" } else { "open" }, staff, !staff])?;
     app.db.exec("INSERT INTO ticket_messages(ticket_id,author,staff,body) VALUES(?,?,?,?)", params![id, ctx.username, staff, text])?;
     ctx.log(&app, "ticket.create", format!("#{id} {subject}"));

@@ -1,4 +1,4 @@
-use crate::{auth::Ctx, db::J, error::*, services::{self, components as comp, mysql, php, pma, web}, state::{self, S}};
+use crate::{auth::Ctx, db::J, error::*, services::{self, components as comp, mysql, options, php, pma, web}, state::{self, S}};
 use axum::{extract::{Path, Query, State}, Json};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -96,19 +96,28 @@ pub async fn uninstall(State(app): State<S>, ctx: Ctx, Path(name): Path<String>)
 }
 
 const KEYS: &[&str] = &[
-    "hostname", "server_ip", "ns1", "ns2", "backup_keep", "acme_staging", "php_mail_relay", "mail_way", "smarthost", "smarthost_port", "smarthost_user", "mail_from", "plain_login", "mysql_mode", "mysql_host", "mysql_port", "mysql_user",
+    "need_2fa", "hostname", "server_ip", "ns1", "ns2", "backup_keep", "acme_staging", "mail_way", "smarthost", "smarthost_port", "smarthost_user", "mail_from", "mysql_mode", "mysql_host", "mysql_port", "mysql_user",
 ];
 pub async fn settings(State(app): State<S>, ctx: Ctx) -> R {
     ctx.admin()?;
     let mut v = serde_json::Map::new();
-    for k in KEYS {
-        v.insert(k.to_string(), app.db.setting(k).into());
-    }
+    for k in KEYS { v.insert(k.to_string(), app.db.setting(k).into()); }
+    // Numbers and switches are always told as they are in force.
+    for n in options::ALL { v.insert(n.key.into(), n.get().into()); }
+    for (k, _, _) in options::SWITCHES { v.insert(k.to_string(), if options::on(&app, k) { "1" } else { "0" }.into()); }
+    v.insert("ai_access".into(), super::ai::access(&app).into());
+    for k in ["guard", "shield"] { v.insert(k.into(), match app.db.setting(k) { x if x.is_empty() => "on".into(), x => x.into() }); }
+    for (k, first) in [("scan_upload", true), ("scan_daily", true), ("scan_auto", false)] { let x = app.db.setting(k); v.insert(k.into(), (if x.is_empty() { first } else { x == "1" }).into()); }
+    v.insert("php_exec".into(), (app.db.setting("php_exec") == "1").into());
     let c = &app.cfg;
-    Ok(Json(json!({"settings": v, "address": super::brand::describe(&app, services::brand::root(&app)), "config": {"bind": c.bind, "panel_port": c.panel_port, "panel_tls": c.panel_tls, "http_port": c.http_port, "https_port": c.https_port, "ftp_port": c.ftp_port, "dns_port": c.dns_port, "smtp_port": c.smtp_port, "submission_port": c.submission_port, "smtps_port": c.smtps_port, "pop3_port": c.pop3_port, "pop3s_port": c.pop3s_port, "imap_port": c.imap_port, "imaps_port": c.imaps_port, "mysql_port": c.mysql_port, "data_dir": c.data_dir}})))
+    Ok(Json(json!({"settings": v, "address": super::brand::describe(&app, services::brand::root(&app)), "config": {"bind": c.bind, "panel_port": c.panel_port, "panel_tls": c.panel_tls, "http_port": c.http_port, "https_port": c.https_port, "ftp_port": c.ftp_port, "dns_port": c.dns_port, "smtp_port": c.smtp_port, "submission_port": c.submission_port, "smtps_port": c.smtps_port, "pop3_port": c.pop3_port, "pop3s_port": c.pop3s_port, "imap_port": c.imap_port, "imaps_port": c.imaps_port, "mysql_port": c.mysql_port, "data_dir": c.data_dir}, "version": services::update::VERSION})))
 }
 pub async fn save_settings(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
     ctx.admin()?;
+    if options::check(&b)? { ctx.in_person()? }
+    if b.has("backup_keep") && !(1..=1000).contains(&b.i("backup_keep")) { return Err(bad("Enter a whole number between 1 and 1000")) }
+    if b.has("smarthost_port") && !b.s("smarthost_port").is_empty() && !(1..=65535).contains(&b.i("smarthost_port")) { return Err(bad("The port is not valid")) }
+    if b.has("mail_way") && !["direct", "relay", "off"].contains(&b.s("mail_way").as_str()) { return Err(bad("Unknown value")) }
     let ip = b.s("server_ip");
     if !ip.is_empty() && ip.parse::<std::net::IpAddr>().is_err() {
         return Err(bad("The server IP address is not valid"));
@@ -132,11 +141,14 @@ pub async fn save_settings(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>)
         app.db.set_setting("mysql_pass", "")?;
     }
     let old_name = app.db.setting("hostname");
-    for k in KEYS {
-        if b.has(k) {
-            app.db.set_setting(k, &b.s(k).to_string())?;
-        }
+    let mut changed = vec![];
+    for k in KEYS.iter().copied().chain(options::ALL.iter().map(|n| n.key)).chain(options::SWITCHES.iter().map(|s| s.0)).filter(|k| b.has(k)) {
+        if app.db.setting(k) != b.s(k) { changed.push(k) }
+        app.db.set_setting(k, &b.s(k))?;
     }
+    options::load(&app);
+    // Programs that wait for work were started with the old values.
+    if changed.iter().any(|k| k.starts_with("php_")) { app.php.reset_all() }
     // Empty password fields mean "leave unchanged".
     if let Some(p) = b["smarthost_pass"].as_str().filter(|p| !p.is_empty()) {
         app.db.set_setting("smarthost_pass", &app.vault.seal(p))?;
@@ -147,7 +159,7 @@ pub async fn save_settings(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>)
         }
     }
     app.guard.reload(&app);
-    ctx.log(&app, "settings.update", "");
+    ctx.log(&app, "settings.update", changed.join(", "));
     if b.has("hostname") { super::brand::follow_hostname(&app, &old_name)? }
     ok()
 }
@@ -271,13 +283,16 @@ pub async fn upkeep(app: S) {
         services::shield::flush(&app);
         if n % 10 == 8 { services::lists::tick(&app); }
         if n % 20 == 1 { super::moves::tick(&app); }
+        if n % 2 == 1 { services::slow::tick(&app); }
+        if n % 20 == 12 || services::report::testing() { services::report::tick(&app); }
         if n % 10 == 3 { services::quota::check(&app); }
         if n % 10 == 5 { services::apps::trim_logs(&app); }
         // Attacks write many lines. The newest 300000 stay.
         if n % 100 == 7 {
             services::shield::tidy(&app);
             let _ = app.db.exec("DELETE FROM audit WHERE id<(SELECT MAX(id) FROM audit)-300000", []);
-            let _ = app.db.exec("DELETE FROM logins WHERE at<? OR (ok=0 AND id<(SELECT MAX(id) FROM logins)-100000)", [chrono::Utc::now().timestamp() - 180 * 86400]);
+            let _ = app.db.exec("DELETE FROM logins WHERE at<? OR (ok=0 AND id<(SELECT MAX(id) FROM logins)-100000)", [chrono::Utc::now().timestamp() - options::LOGIN_DAYS.days()]);
+            let _ = app.db.exec("DELETE FROM audit WHERE at<datetime('now',?)", [format!("-{} days", options::AUDIT_DAYS.get())]);
         }
         #[cfg(unix)]
         crate::os::trim();

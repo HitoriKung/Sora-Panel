@@ -7,12 +7,13 @@ use serde_json::Value;
 use std::{net::IpAddr, path::PathBuf, time::Duration};
 use tokio::task::JoinHandle;
 
-pub const MAX: usize = 25 << 20;
+/// The largest message that is taken in.
+pub fn most() -> usize { (super::options::MAIL_MB.get() as usize) << 20 }
 /// Time for one whole message to arrive, and how many large ones may do so together.
 const DATA_TIME: Duration = Duration::from_secs(600);
 static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(10);
 /// Recipients outside this server that one mailbox may reach per hour.
-pub const HOURLY: usize = 200;
+pub fn hourly() -> usize { super::options::MAIL_HOURLY.get() as usize }
 
 pub fn valid_local(l: &str) -> bool {
     !l.is_empty() && l.len() <= 64 && !l.starts_with('.') && !l.ends_with('.') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_+".contains(&b))
@@ -157,7 +158,7 @@ pub fn allowance(app: &S, mailbox: i64, to: &[String]) -> bool {
     let mut m = app.mail_sent.lock().unwrap();
     m.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(3600));
     let e = m.entry(mailbox).or_insert((std::time::Instant::now(), 0));
-    if e.1 + n > HOURLY { return false }
+    if e.1 + n > hourly() { return false }
     e.1 += n;
     true
 }
@@ -205,7 +206,8 @@ async fn smtp(app: S, mut w: Wire, submission: bool) -> anyhow::Result<()> {
                 }
                 let tls = if w.tls { "" } else { "250-STARTTLS\r\n" };
                 let auth = if submission && w.may_sign_in(&app) { "250-AUTH PLAIN LOGIN\r\n" } else { "" };
-                say!("250-{host}\r\n250-SIZE {MAX}\r\n{tls}{auth}250 8BITMIME")
+                let most = most();
+                say!("250-{host}\r\n250-SIZE {most}\r\n{tls}{auth}250 8BITMIME")
             }
             "STARTTLS" if !w.tls => {
                 say!("220 Ready to start TLS");
@@ -283,7 +285,7 @@ async fn smtp(app: S, mut w: Wire, submission: bool) -> anyhow::Result<()> {
                     if !whole && l.ends_with(b"\n") { l.pop(); l.extend_from_slice(b"\r\n"); }
                     // Large messages wait in memory, so only some may arrive at the same time.
                     if room.is_none() && raw.len() > 1 << 20 { room = Some(tokio::time::timeout(Duration::from_secs(120), LARGE.acquire()).await??) }
-                    if raw.len() + l.len() > MAX {
+                    if raw.len() + l.len() > most() {
                         big = true;
                     } else {
                         raw.extend_from_slice(if l.starts_with(b".") { &l[1..] } else { &l });
@@ -298,7 +300,8 @@ async fn smtp(app: S, mut w: Wire, submission: bool) -> anyhow::Result<()> {
                 } else if !honest {
                     say!("553 The From address must be the address of this mailbox")
                 } else if me.as_ref().map(|m| !allowance(&app, m.i("id"), &list)).unwrap_or(false) {
-                    say!("452 This mailbox has reached its limit of {HOURLY} recipients per hour")
+                    let n = hourly();
+                    say!("452 This mailbox has reached its limit of {n} recipients per hour")
                 } else {
                     let mut failed = vec![];
                     for t in &list {

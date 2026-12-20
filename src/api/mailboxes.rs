@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 pub async fn list(State(app): State<S>, ctx: Ctx) -> R {
     let w = ctx.scope("d.user_id");
     Ok(Json(json!({
-        "mailboxes": app.db.rows(&format!("SELECT m.id,m.local,m.quota_mb,m.domain_id,d.name AS domain,u.username AS owner,
+        "mailboxes": ctx.shared(app.db.rows(&format!("SELECT m.id,m.local,m.quota_mb,m.domain_id,d.name AS domain,u.username AS owner,
             (SELECT COALESCE(SUM(size),0) FROM mail_messages x WHERE x.mailbox_id=m.id) AS used, (SELECT COUNT(*) FROM mail_messages x WHERE x.mailbox_id=m.id AND seen=0 AND folder='inbox') AS unread
-            FROM mailboxes m JOIN domains d ON d.id=m.domain_id JOIN users u ON u.id=d.user_id WHERE {w} ORDER BY d.name,m.local"), [])?,
-        "aliases": app.db.rows(&format!("SELECT a.id,a.local,a.dest,d.name AS domain,u.username AS owner FROM mail_aliases a JOIN domains d ON d.id=a.domain_id JOIN users u ON u.id=d.user_id WHERE {w} ORDER BY d.name,a.local"), [])?,
+            FROM mailboxes m JOIN domains d ON d.id=m.domain_id JOIN users u ON u.id=d.user_id WHERE {w} ORDER BY d.name,m.local"), [])?, "domain_id"),
+        "aliases": ctx.shared(app.db.rows(&format!("SELECT a.id,a.local,a.dest,a.domain_id,d.name AS domain,u.username AS owner FROM mail_aliases a JOIN domains d ON d.id=a.domain_id JOIN users u ON u.id=d.user_id WHERE {w} ORDER BY d.name,a.local"), [])?, "domain_id"),
     })))
 }
 fn local(app: &S, ctx: &Ctx, b: &Value) -> Result<(Value, String), E> {
@@ -229,7 +229,7 @@ pub async fn send(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b): 
         return Ok(Json(json!({"id": n, "draft": true})));
     }
     if !mail::allowance(&app, id, &everyone) {
-        return Err(bad(format!("This mailbox has reached its limit of {} recipients per hour", mail::HOURLY)));
+        return Err(bad(format!("This mailbox has reached its limit of {} recipients per hour", mail::hourly())));
     }
     let mut failed = vec![];
     for t in &everyone {
