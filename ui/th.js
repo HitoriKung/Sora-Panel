@@ -4048,4 +4048,7 @@ export default {
   "changed the error pages of": "เปลี่ยนหน้าข้อผิดพลาดของ",
   "added an index to": "เพิ่มดัชนีให้",
   "What was done": "สิ่งที่ทำ",
+  "Shown in the menu, the browser tab, emails, webmail and authenticator apps. Without a logo, its first letter becomes the sign.": "แสดงในเมนู แท็บของเบราว์เซอร์ อีเมล เว็บเมล และแอปยืนยันตัวตน ถ้ายังไม่มีโลโก้ ระบบจะใช้ตัวอักษรแรกของชื่อเป็นสัญลักษณ์แทน",
+  "Point this name at the server in DNS. The sign in page shows your brand only at this address; elsewhere nobody knows yet whose customer is coming.": "ชี้ชื่อนี้มาที่เซิร์ฟเวอร์ใน DNS หน้าเข้าสู่ระบบจะแสดงแบรนด์ของคุณเมื่อเปิดผ่านที่อยู่นี้เท่านั้น เพราะที่อยู่กลางยังไม่รู้ว่าผู้ที่เข้ามาเป็นลูกค้าของใคร",
+  "New notification": "การแจ้งเตือนใหม่",
 };

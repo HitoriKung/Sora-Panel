@@ -524,7 +524,7 @@ async fn session(app: S, mut w: Wire) -> anyhow::Result<()> {
     };
     w.idle = Duration::from_secs(60);
     let hello = caps(&w);
-    w.say(format!("* OK [CAPABILITY {hello}] SORA PANEL")).await?;
+    w.say(format!("* OK [CAPABILITY {hello}] IMAP server ready")).await?;
     let mut errors = 0;
     loop {
         let mut t = command(&mut w, me.is_some()).await?;
@@ -545,7 +545,7 @@ async fn session(app: S, mut w: Wire) -> anyhow::Result<()> {
         match cmd.as_str() {
             "CAPABILITY" => { let c = caps(&w); w.say(format!("* CAPABILITY {c}")).await?; ok!("Done"); continue }
             "NOOP" if me.is_none() => { ok!("Done"); continue }
-            "ID" => { w.say("* ID (\"name\" \"SORA PANEL\")").await?; ok!("Done"); continue }
+            "ID" => { w.say("* ID (\"name\" \"IMAP server\")").await?; ok!("Done"); continue }
             "LOGOUT" => { w.say("* BYE Goodbye").await?; ok!("Done"); return Ok(()) }
             "STARTTLS" if !w.tls && me.is_none() => { ok!("Starting TLS"); w.start_tls().await?; continue }
             "LOGIN" | "AUTHENTICATE" if me.is_none() => {

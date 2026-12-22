@@ -369,7 +369,7 @@ async fn pop3(app: S, mut w: Wire) -> anyhow::Result<()> {
     let (mut user, mut bx): (String, Option<Value>) = (String::new(), None);
     let mut msgs: Vec<(Value, bool)> = vec![];
     macro_rules! say { ($($a:tt)*) => { w.say(format!($($a)*)).await? } }
-    say!("+OK SORA PANEL POP3");
+    say!("+OK POP3 server ready");
     loop {
         let l = w.text(1024).await?;
         let (cmd, arg) = l.split_once(' ').unwrap_or((&l, ""));

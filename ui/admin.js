@@ -1,5 +1,5 @@
 // Entry point: sign in and the pages for administrators and resellers.
-import { state, h, t, icon, brandName, api, get, post, put, del, size, count, limit, when, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, table, listPanel, panel, head, facts, page, every, go, render, refresh, onSignedOut, values, field } from "./core.js";
+import { state, h, t, icon, brandName, brandIcon, api, get, post, put, del, size, count, limit, when, toast, act, btn, quiet, tag, statusTag, dialog, confirmDo, formPanel, table, listPanel, panel, head, facts, page, every, go, render, refresh, onSignedOut, values, field } from "./core.js";
 import { usage } from "./pages.js";
 import { adminHome, userHome, words } from "./dash.js";
 import { frame, wearLook, action } from "./shell.js";
@@ -30,7 +30,7 @@ onSignedOut((m) => door(m));
 const signOut = () => act(async () => { stop(); await post("/logout"); localStorage.removeItem("sora_view"); state.me = null; await ownBrand(); door(); });
 const goBack = async () => { const helped = state.me.help; if (await act(() => post("/login-back"))) { location.hash = helped ? "#/shared" : "#/accounts"; boot(); } };
 function build() { frame(root, { signOut, goBack }); render(); if (state.me.help) stop(); else listen(); }
-function wear(brand) { state.brand = brand; Look.brand(brand.color); document.querySelector("link[rel=icon]").href = brand.logo || "/logo.svg"; }
+function wear(brand) { state.brand = brand; Look.brand(brand.color, brandName(), brandIcon(brand)); }
 /** The brand that belongs to the address in the browser. */
 async function ownBrand() {
   const b = await get("/brand").catch(() => ({}));

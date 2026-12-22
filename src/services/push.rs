@@ -81,6 +81,9 @@ pub fn send(app: &S, uid: i64, title: &str, body: &str, link: &str) {
         .and_then(|u| serde_json::from_str::<serde_json::Value>(&u.s("prefs")).ok()).map(|p| p.s("lang")).unwrap_or_default();
     // A record holds 4096 bytes; the text is cut well below that.
     let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    // A brand without a logo shows none, rather than that of the panel.
+    let brand = super::brand::of_user(app, uid);
+    let icon = if !brand.s("logo").is_empty() { brand.s("logo") } else if brand.s("name").is_empty() { "/logo.svg".into() } else { String::new() };
     let (app, title, body, link) = (app.clone(), cut(title, 200), cut(body, 600), link.to_string());
     tokio::spawn(async move {
         let Some(k) = key(&app) else { return };
@@ -88,7 +91,7 @@ pub fn send(app: &S, uid: i64, title: &str, body: &str, link: &str) {
         for s in subs {
             let end = s.s("endpoint");
             if !allowed(&end) { continue }
-            let data = json!({"title": title, "body": body, "url": format!("{}/#/{link}", s.s("base")), "lang": lang}).to_string();
+            let data = json!({"title": title, "body": body, "url": format!("{}/#/{link}", s.s("base")), "lang": lang, "icon": icon}).to_string();
             let (Ok(p), Ok(a)) = (B64.decode(s.s("p256dh").trim_end_matches('=')), B64.decode(s.s("auth").trim_end_matches('='))) else { continue };
             let (Some(sealed), Some(auth)) = (seal(&p, &a, data.as_bytes()), vapid(&app, &k, &end)) else { continue };
             let sent = web.post(&end).header("TTL", "86400").header("Urgency", "normal").header("Content-Encoding", "aes128gcm")

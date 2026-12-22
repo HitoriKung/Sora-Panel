@@ -29,7 +29,7 @@ self.addEventListener("push", (e) => {
     let d = {};
     try { d = e.data.json(); } catch { d = { title: e.data?.text() || "" }; }
     const map = d.lang === "th" ? await words() : new Map();
-    await self.registration.showNotification(tr(map, d.title) || "SORA PANEL", { body: tr(map, d.body) || "", icon: "/logo.svg", badge: "/logo.svg", data: { url: d.url || "/" }, tag: d.url || undefined, renotify: true });
+    await self.registration.showNotification(tr(map, d.title) || "New notification", { body: tr(map, d.body) || "", ...(d.icon ? { icon: d.icon } : {}), data: { url: d.url || "/" }, tag: d.url || undefined, renotify: true });
   })());
 });
 self.addEventListener("notificationclick", (e) => {

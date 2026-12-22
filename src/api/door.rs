@@ -123,7 +123,7 @@ pub async fn reset_code(State(app): State<S>, ConnectInfo(peer): ConnectInfo<Soc
         if tried(1)? == CODES {
             let (s, t) = if notify::thai(&app, uid) { ("มีคนพยายามตั้งรหัสผ่านใหม่ของคุณ", "มีการใส่รหัส 2 ขั้นตอนผิด 5 ครั้งในหน้าลืมรหัสผ่าน ช่องทางนี้จึงปิดไว้หนึ่งวัน รหัสผ่านของคุณยังเหมือนเดิม") } else { ("Somebody tried to change your password", "The two-step code was wrong 5 times on the page for a forgotten password, so this way is closed for a day. Your password is as it was.") };
             notify::note(&app, uid, "warn", s, t, "profile/security");
-            notify::send(&app, &u.s("email"), s, t);
+            notify::send(&app, uid, &u.s("email"), s, t);
         }
         return wrong();
     }
@@ -146,7 +146,7 @@ fn change(app: &S, u: &Value, new: &str, v: &Visitor, how: &str) -> Result<(), E
         ("Your password was changed", format!("The password of {} was set anew from the IP address {}, and all devices were signed out.{} If this was not you, contact your hosting provider at once.", u.s("username"), v.ip, if keys > 0 { " Your passkeys still work. Check them on your profile page." } else { "" }))
     };
     notify::note(app, uid, "warn", subject, &text, "profile/security");
-    notify::send(app, &u.s("email"), subject, &text);
+    notify::send(app, uid, &u.s("email"), subject, &text);
     Ok(())
 }
 
@@ -203,7 +203,7 @@ pub async fn key_begin(State(app): State<S>, ctx: Ctx, uri: Uri, h: HeaderMap, J
     let (_, rp) = place(&h, &uri, ctx.https)?;
     let have = app.db.rows("SELECT cred FROM passkeys WHERE user_id=? AND rp=?", params![ctx.id, rp])?;
     if app.db.int("SELECT COUNT(*) FROM passkeys WHERE user_id=?", [ctx.id])? >= 20 { return Err(bad("An account can have 20 passkeys")) }
-    Ok(Json(json!({"challenge": passkey::challenge(&format!("add:{}", ctx.session)), "rp": rp, "name": brand::name(&app), "user": {"id": passkey::encode(&ctx.id.to_be_bytes()), "name": ctx.username}, "have": have.iter().map(|k| k.s("cred")).collect::<Vec<_>>()})))
+    Ok(Json(json!({"challenge": passkey::challenge(&format!("add:{}", ctx.session)), "rp": rp, "name": brand::name_for(&app, ctx.id), "user": {"id": passkey::encode(&ctx.id.to_be_bytes()), "name": ctx.username}, "have": have.iter().map(|k| k.s("cred")).collect::<Vec<_>>()})))
 }
 pub async fn key_add(State(app): State<S>, ctx: Ctx, uri: Uri, h: HeaderMap, Json(b): Json<Value>) -> R {
     ctx.in_person()?;
@@ -217,7 +217,7 @@ pub async fn key_add(State(app): State<S>, ctx: Ctx, uri: Uri, h: HeaderMap, Jso
     let (s, t) = if notify::thai(&app, ctx.id) { ("เพิ่มพาสคีย์แล้ว", format!("มีการเพิ่มพาสคีย์ใหม่ให้บัญชี {} จากที่อยู่ IP {} ถ้าไม่ใช่คุณ ให้ลบออกที่หน้าโปรไฟล์และเปลี่ยนรหัสผ่านทันที", ctx.username, ctx.ip)) }
         else { ("A passkey was added", format!("A new passkey was added to the account {} from the IP address {}. If this was not you, remove it on your profile page and change your password at once.", ctx.username, ctx.ip)) };
     notify::note(&app, ctx.id, "info", s, &t, "profile/security");
-    if let Some(u) = app.db.row("SELECT email FROM users WHERE id=?", [ctx.id])? { notify::send(&app, &u.s("email"), s, &t) }
+    if let Some(u) = app.db.row("SELECT email FROM users WHERE id=?", [ctx.id])? { notify::send(&app, ctx.id, &u.s("email"), s, &t) }
     ok()
 }
 pub async fn key_rename(State(app): State<S>, ctx: Ctx, Path(id): Path<i64>, Json(b): Json<Value>) -> R {

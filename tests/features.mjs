@@ -158,11 +158,17 @@ check("close and reopen", (await anna("PUT", `/tickets/${tk}`, { status: "closed
 check("customers have no brand page", (await anna("GET", "/branding")).status === 403);
 check("a bad colour is refused", (await store("PUT", "/branding", { name: "X", color: "red;}" })).status === 400);
 check("another account's website cannot become a panel address", (await store("PUT", "/branding", { name: "X", domain: "carl.localhost" })).status === 400 && (await store("PUT", "/branding", { name: "X", domain: "panel.carl.localhost" })).status === 400);
+await admin("PUT", "/branding", { name: "Main <Host>" }); await store("PUT", "/branding", { support: "help@store.test" });
+check("a reseller without a name or logo shows the brand of the server", (await anna("GET", "/me")).brand.name === "Main <Host>" && (await store("GET", "/me")).brand.name === "Main <Host>");
+r = { body: await (await fetch(BASE + "/")).text() }; check("the page title carries the brand, escaped", r.body.includes("<title>Main &lt;Host&gt;</title>") && !r.body.includes("SORA PANEL"), r.body.slice(0, 300));
+await admin("PUT", "/branding", { name: "" });
 check("brand is saved", (await store("PUT", "/branding", { name: "Anna Hosting", color: "#0a7a5c", domain: "panel.store.localhost", support: "help@store.test" })).ok);
 const logo = (bytes, name) => { const f = new FormData(); f.append("file", new Blob([bytes]), name); return store("POST", "/branding/logo", f); };
 check("SVG logos are refused", (await logo("<svg onload='alert(1)'/>", "a.png")).status === 400);
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"); check("PNG logo", (await logo(png, "a.png")).ok);
 const brand = (await anna("GET", "/me")).brand; check("customers see the brand of their reseller", brand.name === "Anna Hosting" && brand.color === "#0a7a5c" && (await fetch(BASE + brand.logo)).headers.get("content-type") === "image/png", brand);
+check("their brand name is everywhere: assistants and authenticator apps", (await anna("GET", "/ai")).brand === "Anna Hosting" && (await store("GET", "/ai")).brand === "Anna Hosting" && (await anna("POST", "/me/totp", { action: "setup", current: P.anna })).uri?.includes("issuer=Anna%20Hosting") && (await carl("GET", "/ai")).brand === "SORA PANEL");
+r = await site("panel.store.localhost"); check("the tab at their address too", r.body.includes("<title>Anna Hosting</title>") && r.body.includes('href="/api/brand/logo/'), r.body.slice(0, 300));
 check("other customers do not", (await carl("GET", "/me")).brand.name !== "Anna Hosting");
 r = await site("panel.store.localhost"); check("the panel answers at the reseller's address", r.status === 200 && r.body.includes("<script") && JSON.parse((await site("panel.store.localhost", "/api/brand")).body).name === "Anna Hosting", r.body.slice(0, 200));
 r = await site("panel.store.localhost", "/api/login", { method: "POST", body: JSON.stringify({ username: "anna", password: P.anna }), headers: { "X-Sora": "1", "Content-Type": "application/json" } }); check("sign in works there", r.status === 200 && r.headers["set-cookie"], r);

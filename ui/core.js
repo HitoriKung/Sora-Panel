@@ -5,6 +5,8 @@ import th from "./th.js";
 
 export const state = { me: null, brand: null };
 export const brandName = () => state.brand?.name || "SORA PANEL";
+/** The picture of a brand: its logo, else a sign made from its name, else that of the panel. */
+export const brandIcon = (b = state.brand) => b?.logo || (b?.name ? Look.mark(b.name, b.color) : "/logo.svg");
 
 // ---- Language ----
 // English is the source text. Keys with {} stand for a sentence with a name or number in it.

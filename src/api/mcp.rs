@@ -259,7 +259,7 @@ impl Call<'_> {
                 let topic = match topic.as_str() { "dns" | "https" | "domain" | "domains" | "ssl" => "dns_https", "virus" | "malware" | "scan" | "firewall" | "protection" => "security", "bot" | "bots" => "discord", "apps" | "application" => "applications", "ftp" | "file" => "files", "mail" => "email", "cron" | "task" => "tasks", "backup" | "import" | "plesk" | "directadmin" => "backups", "mcp" => "ai", "website" => "websites", "database" => "databases", k => k };
                 let all = PARTS.iter().map(|p| p.0).collect::<Vec<_>>();
                 let (_, text) = PARTS.iter().find(|p| p.0 == topic).ok_or_else(|| format!("topic must be one of: {}", all.join(", ")))?;
-                Ok(json!({"topic": topic, "panel": brand::name(self.app), "text": text, "other_topics": all}))
+                Ok(json!({"topic": topic, "panel": brand::name_for(self.app, self.ctx.id), "text": text, "other_topics": all}))
             }
             "security_report" => self.report().await,
             "security_incidents" => self.get("/incidents").await.map(|v| json!({"latest": v["rows"].as_array().into_iter().flatten().take(60).collect::<Vec<_>>(), "per_day": v["days"], "websites": v["sites"], "dangerous_files_open": v["files"]})),
@@ -587,7 +587,7 @@ pub async fn serve(State(app): State<S>, ConnectInfo(peer): ConnectInfo<SocketAd
         if said(&h, "mcp-method").as_deref() != Some(method.as_str()) { return mismatch("Mcp-Method") }
         if method == "tools/call" && said(&h, "mcp-name").as_deref() != p["name"].as_str() { return mismatch("Mcp-Name") }
     }
-    let me = json!({"name": brand::name(&app), "version": env!("CARGO_PKG_VERSION")});
+    let me = json!({"name": brand::name_for(&app, link.i("user_id")), "version": env!("CARGO_PKG_VERSION")});
     let may = link["level"] == "write";
     let mut result = match method.as_str() {
         "initialize" => {

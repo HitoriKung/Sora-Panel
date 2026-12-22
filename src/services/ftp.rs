@@ -60,7 +60,7 @@ async fn session(app: S, mut w: Wire) -> anyhow::Result<()> {
     let (mut user, mut auth): (String, Option<Login>) = (String::new(), None);
     let (mut cwd, mut pasv, mut rest, mut from): (String, Option<TcpListener>, u64, Option<PathBuf>) = ("/".into(), None, 0, None);
     macro_rules! say { ($($a:tt)*) => { w.say(format!($($a)*)).await? } }
-    say!("220 SORA PANEL FTP");
+    say!("220 FTP server ready");
     loop {
         let line = w.text(4096).await?;
         let (cmd, arg) = line.split_once(' ').unwrap_or((&line, ""));

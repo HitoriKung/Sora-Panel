@@ -636,7 +636,7 @@ pub async fn php(app: &S, site: &Site, req: Request<Incoming>, peer: Peer<'_>, f
     let port = at.port;
     let mut p: Vec<(String, String)> = [
         ("GATEWAY_INTERFACE", "CGI/1.1".to_string()),
-        ("SERVER_SOFTWARE", "SoraPanel".into()),
+        ("SERVER_SOFTWARE", "Webserver".into()),
         ("SERVER_NAME", peer.host.into()),
         ("SERVER_PORT", port.to_string()),
         ("SERVER_PROTOCOL", format!("{:?}", parts.version)),

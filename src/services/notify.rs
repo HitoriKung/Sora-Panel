@@ -5,13 +5,14 @@ use crate::{db::J, state::S};
 
 /// Can the panel send email at all?
 pub fn ready(app: &S) -> bool { mail::valid_address(&app.db.setting("mail_from")) }
-pub fn send(app: &S, to: &str, subject: &str, text: &str) { post(app, to, subject, text, None) }
-fn post(app: &S, to: &str, subject: &str, text: &str, html: Option<String>) {
+/// `uid` is the account it is about: the letter comes in the name its owner knows the panel by.
+pub fn send(app: &S, uid: i64, to: &str, subject: &str, text: &str) { post(app, uid, to, subject, text, None) }
+fn post(app: &S, uid: i64, to: &str, subject: &str, text: &str, html: Option<String>) {
     let from = app.db.setting("mail_from");
     if !mail::valid_address(&from) || !mail::valid_address(to) { return }
     let (app, to, subject, text) = (app.clone(), to.to_string(), subject.replace(['\r', '\n'], " "), text.to_string());
+    let name = super::brand::name_for(&app, uid).replace(['"', '<', '>', '\\'], "");
     tokio::spawn(async move {
-        let name = super::brand::name(&app).replace(['"', '<', '>'], "");
         let msg = (|| {
             let m = lettre::Message::builder().from(format!("\"{name}\" <{from}>").parse()?).to(to.parse()?).subject(subject);
             anyhow::Ok(match html { Some(h) => m.multipart(lettre::message::MultiPart::alternative_plain_html(text, h))?, None => m.body(text)? }.formatted())
@@ -25,11 +26,11 @@ pub fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").rep
 #[allow(clippy::too_many_arguments)]
 pub fn letter(app: &S, uid: i64, to: &str, subject: &str, body: &str, button: Option<(&str, &str)>, small: &str, text: &str) {
     let b = super::brand::of_user(app, uid);
-    let name = Some(b.s("name")).filter(|n| !n.is_empty()).unwrap_or("SORA PANEL".into());
+    let name = Some(b.s("name")).filter(|n| !n.is_empty()).unwrap_or(super::brand::NAME.into());
     let color = Some(b.s("color")).filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|x| x.is_ascii_hexdigit())).unwrap_or("#6a3bd1".into());
     let button = button.map(|(l, to)| format!("<p style=\"margin:28px 0 8px\"><a href=\"{}\" style=\"background:{color};color:#ffffff;text-decoration:none;font-weight:bold;padding:13px 26px;border-radius:10px;display:inline-block\">{}</a></p>", esc(to), esc(l))).unwrap_or_default();
     let html = format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"></head><body style=\"margin:0;background:#f4f2fa;font-family:'LINE Seed Sans TH','Helvetica Neue',Arial,sans-serif;color:#221b36;font-size:15px;line-height:1.6\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td align=\"center\" style=\"padding:32px 14px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:560px;background:#ffffff;border-radius:18px;overflow:hidden\"><tr><td style=\"background:{color};color:#ffffff;padding:20px 32px;font-weight:bold;letter-spacing:.04em\">{}</td></tr><tr><td style=\"padding:30px 32px 34px\"><h1 style=\"font-size:21px;line-height:1.35;margin:0 0 14px\">{}</h1>{body}{button}<p style=\"color:#6d6683;font-size:13px;margin:22px 0 0\">{}</p></td></tr></table></td></tr></table></body></html>", esc(&name), esc(subject), esc(small));
-    post(app, to, subject, text, Some(html));
+    post(app, uid, to, subject, text, Some(html));
 }
 /// Does this account read Thai?
 pub fn thai(app: &S, uid: i64) -> bool {
@@ -65,11 +66,11 @@ fn kind_of(subject: &str) -> &'static str {
 pub fn user(app: &S, uid: i64, subject: &str, text: &str) { user_at(app, uid, subject, text, "") }
 pub fn user_at(app: &S, uid: i64, subject: &str, text: &str, link: &str) {
     note(app, uid, kind_of(subject), subject, text, link);
-    if let Ok(Some(u)) = app.db.row("SELECT email FROM users WHERE id=?", [uid]) { send(app, &u.s("email"), subject, text) }
+    if let Ok(Some(u)) = app.db.row("SELECT email FROM users WHERE id=?", [uid]) { send(app, uid, &u.s("email"), subject, text) }
 }
 pub fn admins_at(app: &S, subject: &str, text: &str, link: &str) {
     for u in app.db.rows("SELECT id,email FROM users WHERE role='admin' AND status='active'", []).unwrap_or_default() {
         note(app, u.i("id"), kind_of(subject), subject, text, link);
-        send(app, &u.s("email"), subject, text);
+        send(app, u.i("id"), &u.s("email"), subject, text);
     }
 }

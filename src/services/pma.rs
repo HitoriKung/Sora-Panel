@@ -82,7 +82,7 @@ fn database(app: &S, t: &Ticket) -> Option<Value> {
 }
 
 fn closed() -> Response<Body> {
-    web::page(403, "Open phpMyAdmin from the panel", "This page has no database session, or it has ended. Choose a database in SORA PANEL and press phpMyAdmin.")
+    web::page(403, "Open phpMyAdmin from the panel", "This page has no database session, or it has ended. Choose a database in the panel and press phpMyAdmin.")
 }
 
 async fn serve(app: S, req: Request<Incoming>, peer: SocketAddr, secure: bool) -> Response<Body> {

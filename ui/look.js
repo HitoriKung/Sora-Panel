@@ -5,8 +5,10 @@ window.Look = (() => {
   const accents = { violet: "#6a3bd1", ocean: "#1b63c4", emerald: "#0b7552", rose: "#bd2a5c", amber: "#915500", graphite: "#4a5163" };
   const own = { business: "#1e4fa8", dev: "#1a7f4b", explorer: "#005fb8" };
   let prefs = { ...first }, brand = "", known = false;
-  try { const kept = JSON.parse(localStorage.getItem(KEY)); known = !!kept; prefs = { ...first, ...kept }; brand = localStorage.getItem(KEY + "-brand") || ""; } catch { /* storage is turned off */ }
+  try { const kept = JSON.parse(localStorage.getItem(KEY)); known = !!kept; prefs = { ...first, ...kept }; brand = localStorage.getItem(KEY + "-brand") || ""; title(JSON.parse(localStorage.getItem(KEY + "-name") || "null")); } catch { /* storage is turned off */ }
 
+  /** Name and icon in the tab, also while the page is still loading. */
+  function title(n) { if (n?.name) document.title = n.name; const l = document.querySelector("link[rel=icon]"); if (l && n?.icon) { l.removeAttribute("type"); l.href = n.icon; } }
   /** Darken a colour until white text on it is easy to read (4.5 to 1). */
   function readable(hex) {
     if (!/^#[0-9a-f]{6}$/i.test(hex || "")) return "";
@@ -33,6 +35,13 @@ window.Look = (() => {
     get: () => ({ ...prefs }),
     /** keep=false shows a look without remembering it on this device. */
     set(p, keep = true) { prefs = { ...prefs, ...p }; if (keep) known = true; if (keep) try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch { /* storage is turned off */ } paint(); },
-    brand(color) { brand = color || ""; try { localStorage.setItem(KEY + "-brand", brand); } catch { /* storage is turned off */ } paint(); },
+    /** A sign for a panel with a name but no logo: its first letter in the colour of the brand. */
+    mark(name, color) {
+      // Thai vowels that stand before their consonant say nothing alone.
+      const c = [...(name || "").toUpperCase()].find((x) => /[\p{L}\p{N}]/u.test(x) && !/[เแโใไ]/.test(x)) || "";
+      const path = c ? `<text x="16" y="22.4" text-anchor="middle" font-family="'LINE Seed Sans TH','Segoe UI',system-ui,sans-serif" font-size="18" font-weight="800" fill="#fff">${c}</text>` : `<circle cx="16" cy="16" r="6" fill="#fff"/>`;
+      return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${readable(color) || accents.violet}"/>${path}</svg>`);
+    },
+    brand(color, name, icon) { brand = color || ""; title({ icon }); try { localStorage.setItem(KEY + "-brand", brand); localStorage.setItem(KEY + "-name", JSON.stringify({ name, icon })); } catch { /* storage is turned off */ } paint(); },
   };
 })();

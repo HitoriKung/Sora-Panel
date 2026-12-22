@@ -125,14 +125,14 @@ page("branding", async () => {
   const again = async () => { state.me = await get("/me"); dispatchEvent(new Event("relabel")); };
   const pick = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, onchange: () => { if (!pick.files[0]) return; keep(); act(() => upload("/branding/logo", [pick.files[0]]), "Logo saved", again); } });
   const swatch = h("input", { type: "color", class: "colour", "aria-label": t("Pick a colour"), value: b.color || Look.accents.violet, oninput: () => { text.value = swatch.value; show(); } });
-  const form = formPanel("Name and colour", [{ name: "name", label: "Panel name", value: b.name, placeholder: "SORA PANEL", hint: "Shown at the top of the menu, on the sign in page and in emails." },
+  const form = formPanel("Name and colour", [{ name: "name", label: "Panel name", value: b.name, placeholder: admin ? "SORA PANEL" : "My Hosting", hint: "Shown in the menu, the browser tab, emails, webmail and authenticator apps. Without a logo, its first letter becomes the sign." },
     { name: "color", label: "Main colour", value: b.color, placeholder: "#6a3bd1", hint: "Very light colours are made darker, so white text on buttons stays readable." },
     { name: "support", label: "Support email", type: "email", value: b.support, hint: "Customers see it next to their tickets." },
-    { name: "domain", label: "Own address of the panel", value: b.domain, placeholder: "panel.example.com", hint: "Point this name at the server in DNS. Customers who open it see your brand." }], async (v) => { await put("/branding", v); toast("Branding saved"); await again(); });
+    { name: "domain", label: "Own address of the panel", value: b.domain, placeholder: "panel.example.com", hint: admin ? "Point this name at the server in DNS. Customers who open it see your brand." : "Point this name at the server in DNS. The sign in page shows your brand only at this address; elsewhere nobody knows yet whose customer is coming." }], async (v) => { await put("/branding", v); toast("Branding saved"); await again(); });
   const text = form.querySelector("[name=color]"), name = form.querySelector("[name=name]");
   const mix = h("div", { class: "join" }); text.replaceWith(mix); mix.append(text, h("span", { class: "add" }, swatch));
   const demo = h("div", { class: "demo" }, h("div", { class: "brand" }, logo(b.logo), h("span")), h("span", { class: "btn main" }, t("Sign in")));
-  const show = () => { const c = Look.readable(text.value.trim()); demo.style.setProperty("--acc", c || Look.accents.violet); if (/^#[0-9a-f]{6}$/i.test(text.value)) swatch.value = text.value.toLowerCase(); demo.querySelector("span").textContent = name.value.trim() || "SORA PANEL"; };
+  const show = () => { const c = Look.readable(text.value.trim()); demo.style.setProperty("--acc", c || Look.accents.violet); if (/^#[0-9a-f]{6}$/i.test(text.value)) swatch.value = text.value.toLowerCase(); const n = name.value.trim(); demo.querySelector("span").textContent = n || "SORA PANEL"; if (!b.logo) demo.querySelector("img").src = n ? Look.mark(n, text.value.trim()) : "/logo.svg"; };
   form.addEventListener("input", show); show();
   return [head("Branding", admin ? "The look of this panel for your own customers and for resellers without a brand." : "Your customers see your name, logo and colour instead of the hosting company's."),
     job?.state === "failed" && h("div", { class: "note bad" }, t(`Let's Encrypt did not issue a certificate: ${job.msg}`)),

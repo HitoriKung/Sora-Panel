@@ -160,7 +160,7 @@ pub fn mail(app: &S, uid: i64, r: &Value, base: Option<String>) {
     if r["backups"].i("kept") == 0 { todo.push((pick("There is no backup yet. Turn on automatic backups.", "ยังไม่มีข้อมูลสำรอง ควรเปิดการสำรองอัตโนมัติ"), String::new())) }
     for n in r["unsafe"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) { todo.push((if th { format!("{n} ยังไม่มี HTTPS") } else { format!("{n} has no HTTPS yet") }, String::new())) }
     rows(pick("Worth a look", "ควรดูเพิ่มเติม"), todo);
-    let link = base.or_else(|| home(app)).map(|b| format!("{b}/#/report/{}", r.s("month")));
+    let link = base.or_else(|| home(app, uid)).map(|b| format!("{b}/#/report/{}", r.s("month")));
     let label = pick("See the whole report", "ดูรายงานฉบับเต็ม");
     if let Some(l) = &link { text += &format!("\n{l}\n") }
     let small = pick("You get this report once a month. Turn it off on your profile page.", "คุณได้รับรายงานนี้เดือนละครั้ง ปิดได้ที่หน้าโปรไฟล์");
@@ -168,9 +168,8 @@ pub fn mail(app: &S, uid: i64, r: &Value, base: Option<String>) {
     notify::letter(app, uid, &u.s("email"), &subject, &body, link.as_deref().map(|l| (label.as_str(), l)), &small, &text);
 }
 /// Where the panel is, for mail that nobody asked for with a request.
-fn home(app: &S) -> Option<String> {
-    let d = super::brand::row(app, super::brand::root(app)).map(|b| b.s("domain")).unwrap_or_default();
-    if !d.is_empty() { return Some(format!("https://{d}")) }
+fn home(app: &S, uid: i64) -> Option<String> {
+    if let Some(b) = super::brand::home(app, uid) { return Some(b) }
     let h = app.db.setting("hostname");
     (!h.is_empty()).then(|| format!("http{}://{h}:{}", if app.cfg.panel_tls { "s" } else { "" }, app.cfg.panel_port))
 }

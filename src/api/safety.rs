@@ -121,7 +121,7 @@ pub fn tell(app: &S, uid: i64, which: Option<&str>, mail: bool, title: [&str; 2]
     let (set, l) = (of(&u), notify::thai(app, uid) as usize);
     if which.is_some_and(|k| !set.b(k)) { return }
     notify::note(app, uid, "warn", title[l], &text[l], "profile/devices");
-    if mail && set.b("by_mail") && !u.s("email").is_empty() { notify::send(app, &u.s("email"), title[l], &text[l]) }
+    if mail && set.b("by_mail") && !u.s("email").is_empty() { notify::send(app, uid, &u.s("email"), title[l], &text[l]) }
 }
 /// After five failed attempts within an hour the owner hears of it, once a day.
 pub fn failed(app: &S, uid: i64, ip: &str, why: &str) {

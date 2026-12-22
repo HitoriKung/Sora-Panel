@@ -155,8 +155,8 @@ pub async fn profile(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R 
         super::helpers::safe_address(&app, ctx.id, &b.s("email"))?;
         app.db.exec("DELETE FROM resets WHERE user_id=?", [ctx.id])?;
         ctx.log(&app, "email.change", "");
-        let name = crate::services::brand::name(&app);
-        crate::services::notify::send(&app, &old, &format!("Your email address in {name} was changed"), &format!("Hello {},\n\nThe email address of your account was just changed, so messages no longer arrive here.\n\nIf this was not you, sign in, change your password and set your address again, or ask your hosting provider for help.\n", ctx.username));
+        let name = crate::services::brand::name_for(&app, ctx.id);
+        crate::services::notify::send(&app, ctx.id, &old, &format!("Your email address in {name} was changed"), &format!("Hello {},\n\nThe email address of your account was just changed, so messages no longer arrive here.\n\nIf this was not you, sign in, change your password and set your address again, or ask your hosting provider for help.\n", ctx.username));
     }
     app.db.exec("UPDATE users SET name=?,email=? WHERE id=?", params![b.s("name"), b.s("email"), ctx.id])?;
     if b.has("reports") { app.db.exec("UPDATE users SET reports=? WHERE id=?", params![b.b("reports"), ctx.id])?; }
@@ -224,7 +224,7 @@ pub async fn totp(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {
             }
             let s = secret::totp_secret();
             app.db.exec("UPDATE users SET totp_secret=? WHERE id=?", params![app.vault.seal(&s), ctx.id])?;
-            let name = percent_encoding::utf8_percent_encode(&crate::services::brand::name(&app), percent_encoding::NON_ALPHANUMERIC).to_string();
+            let name = percent_encoding::utf8_percent_encode(&crate::services::brand::name_for(&app, ctx.id), percent_encoding::NON_ALPHANUMERIC).to_string();
             let uri = format!("otpauth://totp/{name}:{}?secret={s}&issuer={name}", ctx.username);
             Ok(Json(json!({"secret": s, "qr": qr(&uri), "uri": uri})))
         }
@@ -290,10 +290,10 @@ pub fn new_device(app: &S, u: &Value, ip: &str, agent: &str) {
     let known = app.db.rows("SELECT ip,agent FROM logins WHERE user_id=? AND ok=1", [uid]).unwrap_or_default().iter().any(|r| r.s("agent") == agent && net(&r.s("ip")) == net(ip));
     let set = super::safety::of(u);
     if before > 0 && !known && set.b("tell_device") {
-        let name = crate::services::brand::name(app);
+        let name = crate::services::brand::name_for(app, uid);
         crate::services::notify::note(app, uid, "warn", &format!("New sign in to {name}"), &format!("{ip} · {agent}"), "profile");
         if !set.b("by_mail") { return }
-        if let Ok(Some(e)) = app.db.row("SELECT email FROM users WHERE id=?", [uid]) { crate::services::notify::send(app, &e.s("email"), &format!("New sign in to {name}"), &format!(
+        if let Ok(Some(e)) = app.db.row("SELECT email FROM users WHERE id=?", [uid]) { crate::services::notify::send(app, uid, &e.s("email"), &format!("New sign in to {name}"), &format!(
             "Hello {},
 
 Your account was just signed in to from a device or network it has not used before.

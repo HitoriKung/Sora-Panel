@@ -1,5 +1,5 @@
 // The frame around every page in its four layouts, the account menu and the quick search.
-import { state, h, t, icon, get, post, put, act, btn, quiet, go, brandName, count } from "./core.js";
+import { state, h, t, icon, get, post, put, act, btn, quiet, go, brandName, brandIcon, count } from "./core.js";
 import { bell } from "./bell.js";
 
 const HOSTING = [["sites", "Websites", "globe", "site"], ["files", "Files", "folder", "edit"], ["databases", "Databases", "db", "db"], ["email", "Email", "mail", "mail"], ["dns", "DNS", "dns"], ["ftp", "FTP accounts", "ftp"], ["apps", "Applications", "app", "app"], ["tasks", "Scheduled tasks", "clock"]];
@@ -21,7 +21,7 @@ export function menu() {
   ].filter(Boolean);
 }
 /** A wide logo carries the name itself, so the text beside it is hidden. */
-export const logo = (own = state.brand?.logo) => h("img", { src: own || "/logo.svg", alt: own ? brandName() : "", class: own ? "own" : null, onload: (e) => own && e.target.classList.toggle("broad", e.target.naturalWidth > e.target.naturalHeight * 2) });
+export const logo = (own = state.brand?.logo) => h("img", { src: own || brandIcon(), alt: own ? brandName() : "", class: own ? "own" : null, onload: (e) => own && e.target.classList.toggle("broad", e.target.naturalWidth > e.target.naturalHeight * 2) });
 const brand = () => h("a", { class: "brand", href: "#/" }, logo(), h("span", null, brandName()));
 const badge = () => h("b", { class: "badge", "data-badge": "", hidden: !state.me.tickets, title: t("Unread tickets") }, count(state.me.tickets));
 /** Show the number of unread tickets wherever the menu appears. */

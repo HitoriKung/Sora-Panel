@@ -191,7 +191,7 @@ pub async fn list(State(app): State<S>, ctx: Ctx, https: Tls, uri: Uri, h: Heade
     let links = app.db.rows("SELECT id,name,host,level,client<>'' AS signed_in,CASE WHEN client='' THEN expires ELSE 0 END AS ends,calls,used_at,created_at FROM ai_links WHERE user_id=? ORDER BY id DESC", [ctx.id])?;
     let done = app.db.rows("SELECT at,actor,detail FROM audit WHERE action='ai.tool' AND actor LIKE ?||' with AI (%' ORDER BY id DESC LIMIT 200", [&ctx.username])?;
     let who = access(&app);
-    Ok(Json(json!({"allowed": auth::ai_allowed(&app, ctx.id), "access": who, "address": format!("{}/mcp", base(&h, &uri, https.is_some())), "brand": brand::name(&app), "links": links, "done": done, "tools": super::mcp::summary()})))
+    Ok(Json(json!({"allowed": auth::ai_allowed(&app, ctx.id), "access": who, "address": format!("{}/mcp", base(&h, &uri, https.is_some())), "brand": brand::name_for(&app, ctx.id), "links": links, "done": done, "tools": super::mcp::summary()})))
 }
 /// A key for programs that cannot sign in by themselves.
 pub async fn create_key(State(app): State<S>, ctx: Ctx, Json(b): Json<Value>) -> R {

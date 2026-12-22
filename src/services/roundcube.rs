@@ -99,13 +99,14 @@ fn key(app: &S) -> String {
     let _ = app.db.set_setting("roundcube_key", &app.vault.seal(&new));
     new
 }
-fn env(app: &S) -> Vec<(String, String)> {
+/// `uid` is whose mailbox is open; 0 for the page without one.
+fn env(app: &S, uid: i64) -> Vec<(String, String)> {
     let d = data(app);
     vec![
         ("SORA_RC_DB".into(), d.join("db").join("roundcube.sqlite").to_string_lossy().into()),
         ("SORA_RC_DATA".into(), d.to_string_lossy().into()),
         ("SORA_RC_KEY".into(), key(app)),
-        ("SORA_RC_NAME".into(), super::brand::name(app)),
+        ("SORA_RC_NAME".into(), super::brand::name_for(app, uid)),
     ]
 }
 /// A PHP version Roundcube runs on: the oldest installed from 8.1 on.
@@ -146,7 +147,7 @@ async fn script(app: &S, file: &str, args: &[&str]) -> anyhow::Result<()> {
     let v = php_version(app).context("Roundcube needs PHP 8.1 or newer")?;
     let mut c = super::command(&super::php::program(app, &v, false));
     crate::os::run_as(&mut c, 0);
-    c.envs(env(app)).env("PATH", "/usr/bin:/bin").arg(root(app).join(file)).args(args).current_dir(root(app));
+    c.envs(env(app, 0)).env("PATH", "/usr/bin:/bin").arg(root(app).join(file)).args(args).current_dir(root(app));
     let o = tokio::time::timeout(Duration::from_secs(120), c.output()).await.context("took too long")??;
     if !o.status.success() { bail!("{}", String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().chars().take(400).collect::<String>()) }
     Ok(())
@@ -251,7 +252,7 @@ async fn serve(app: S, req: Request<Incoming>, peer: SocketAddr, secure: bool) -
     let web_root = root.join("public_html");
     if rest.is_empty() || rest == "index.php" {
         let file = web_root.join("index.php");
-        let mut extra = env(&app);
+        let mut extra = env(&app, ticket.as_ref().map_or(0, |t| t.ctx.id));
         if let Some(t) = &ticket { extra.push(("SORA_MAIL_USER".into(), t.address.clone())); extra.push(("SORA_MAIL_PASS".into(), t.token.clone())); }
         let site = web::Site {
             id: ID, owner: 0, name: "Webmail".into(), home: base(&app), docroot: web_root.clone(), mode: "php".into(), php_version: php_version(&app).unwrap_or_default(),

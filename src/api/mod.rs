@@ -249,7 +249,7 @@ pub fn router(app: S) -> Router {
         .route("/oauth/register", post(ai::register).layer(DefaultBodyLimit::max(32 << 10)))
         .route("/oauth/authorize", get(ai::authorize))
         .route("/oauth/token", post(ai::token).layer(DefaultBodyLimit::max(32 << 10)))
-        .route("/", get(|| async { asset("index.html") }))
+        .route("/", get(index))
         .route("/{file}", get(|Path(f): Path<String>| async move { asset(&f) }))
         .layer(axum::middleware::from_fn_with_state(app.clone(), headers))
         .with_state(app)
@@ -274,6 +274,20 @@ async fn headers(State(app): State<S>, https: Option<axum::Extension<crate::auth
     if https.is_some() && app.cfg.panel_tls { h.insert("strict-transport-security", HeaderValue::from_static("max-age=15552000")); }
     h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     r
+}
+
+/// The page itself. Its title carries the brand of the address before any script has run.
+async fn index(State(app): State<S>, h: axum::http::HeaderMap) -> Response {
+    use crate::{db::J, services::{brand, notify::esc, web}};
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(web::host_only).unwrap_or_default();
+    let b = brand::of_host(&app, &host);
+    let (mut parts, body) = asset("index.html").into_parts();
+    let Ok(raw) = axum::body::to_bytes(body, 1 << 20).await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let mut page = String::from_utf8_lossy(&raw).into_owned();
+    if !b.s("name").is_empty() { page = page.replace(brand::NAME, &esc(&b.s("name"))); }
+    if !b.s("logo").is_empty() { page = page.replace("href=\"/logo.svg\" type=\"image/svg+xml\"", &format!("href=\"{}\"", esc(&b.s("logo")))); }
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, page.into())
 }
 
 /// UI files are compiled into the exe. Debug builds read them from disk instead.
